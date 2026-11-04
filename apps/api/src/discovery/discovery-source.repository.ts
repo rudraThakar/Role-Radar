@@ -131,7 +131,7 @@ export class PrismaDiscoverySourceRepository implements DiscoverySourceRepositor
           WHERE "id" = ${sourceId}
         `;
       }
-    });
+    }, { maxWait: 15_000, timeout: 30_000 });
   }
 }
 
