@@ -8,6 +8,8 @@ export interface JobRepository {
   findByDomain(domain: ProfileDomain): Promise<CanonicalJob[]>;
   /** Narrows by cheap hard constraints; exact eligibility is still decided by the domain layer. */
   findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]>;
+  /** Jobs first stored at or after `since` and not expired; used for new-match alerts. */
+  findDiscoveredSince(since: Date): Promise<CanonicalJob[]>;
   searchPublic(query: PublicJobQuery): Promise<{ jobs: CanonicalJob[]; total: number }>;
   countByNiche(): Promise<Map<string, number>>;
   findById(jobId: string): Promise<CanonicalJob | null>;
@@ -61,6 +63,10 @@ export class InMemoryJobRepository implements JobRepository {
 
   async findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]> {
     return profile.domain === "GENERAL" ? this.findAll() : this.findByDomain(profile.domain);
+  }
+
+  async findDiscoveredSince(since: Date): Promise<CanonicalJob[]> {
+    return (await this.findAll()).filter((job) => job.discoveredAt >= since);
   }
 
   async searchPublic(query: PublicJobQuery): Promise<{ jobs: CanonicalJob[]; total: number }> {
@@ -177,6 +183,21 @@ export class PrismaJobRepository implements JobRepository {
       take: 5000
     });
 
+    return jobs.map(toCanonicalJob).filter((job) => isLikelyRealJobSourceUrl(job.sourceUrl));
+  }
+
+  async findDiscoveredSince(since: Date): Promise<CanonicalJob[]> {
+    const jobs = await this.prisma.job.findMany({
+      where: {
+        discoveredAt: { gte: since },
+        AND: [
+          { sourceUrl: { not: { startsWith: "https://jobs.example.local/" } } },
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }
+        ]
+      },
+      orderBy: { discoveredAt: "desc" },
+      take: 5000
+    });
     return jobs.map(toCanonicalJob).filter((job) => isLikelyRealJobSourceUrl(job.sourceUrl));
   }
 

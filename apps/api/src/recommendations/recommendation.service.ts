@@ -120,6 +120,11 @@ export class RecommendationService {
   }
 }
 
+/** True when the job passes every hard rule for the profile (same gate as the feed). */
+export function matchesProfile(job: CanonicalJob, profile: CareerProfile): boolean {
+  return buildRecommendation(job, profile).eligibility !== "INELIGIBLE" && isStrictProfileMatch(job, profile);
+}
+
 export function isStrictProfileMatch(job: CanonicalJob, profile: CareerProfile): boolean {
   // "General" profiles are defined purely by their target roles.
   if (profile.domain !== "GENERAL" && !job.domains.includes(profile.domain)) {
