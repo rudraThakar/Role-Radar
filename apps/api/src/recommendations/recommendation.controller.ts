@@ -14,7 +14,14 @@ export class RecommendationController {
     const limit = queryInt(request.query.limit);
     const result = await this.recommendationService.listRecommendations(user.id, profileId, {
       ...(offset === undefined ? {} : { offset }),
-      ...(limit === undefined ? {} : { limit })
+      ...(limit === undefined ? {} : { limit }),
+      filters: {
+        location: queryText(request.query.location),
+        domain: queryText(request.query.domain),
+        seniority: queryText(request.query.seniority),
+        workMode: queryText(request.query.workMode),
+        companyType: queryText(request.query.companyType)
+      }
     });
     response.status(200).json(result);
   }
@@ -34,4 +41,8 @@ function queryInt(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function queryText(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= 80 ? value : undefined;
 }

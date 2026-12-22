@@ -353,7 +353,7 @@ export function App(): JSX.Element {
     const requestId = recommendationRequestRef.current + 1;
     recommendationRequestRef.current = requestId;
     const tab = activeTab;
-    const cacheKey = `${profileId}:${tab}`;
+    const cacheKey = `${profileId}:${tab}:${JSON.stringify(jobFilters)}`;
     const cached = feedCacheRef.current.get(cacheKey);
 
     if (cached === undefined) {
@@ -371,7 +371,7 @@ export function App(): JSX.Element {
     try {
       let next: { recommendations: Recommendation[]; stateRecords: JobStateRecord[]; nextOffset: number | null; total: number | null };
       if (tab === "ALL") {
-        const result = await listRecommendations(auth.accessToken, profileId);
+        const result = await listRecommendations(auth.accessToken, profileId, 0, 100, jobFilters);
         next = { recommendations: result.data, stateRecords: [], nextOffset: result.page.nextOffset, total: result.page.total };
       } else {
         next = { recommendations: [], stateRecords: await listJobStates(auth.accessToken, profileId, tab), nextOffset: null, total: null };
@@ -394,12 +394,12 @@ export function App(): JSX.Element {
     if (auth === null || selectedProfileId === null || nextOffset === null || isLoadingMore) return;
     setIsLoadingMore(true);
     try {
-      const result = await listRecommendations(auth.accessToken, selectedProfileId, nextOffset);
+      const result = await listRecommendations(auth.accessToken, selectedProfileId, nextOffset, 100, jobFilters);
       setRecommendations((current) => [...current, ...result.data]);
       setNextOffset(result.page.nextOffset);
       setTotalMatches(result.page.total);
       setVisibleLimit((current) => current + result.data.length);
-      feedCacheRef.current.delete(`${selectedProfileId}:${activeTab}`);
+      feedCacheRef.current.delete(`${selectedProfileId}:${activeTab}:${JSON.stringify(jobFilters)}`);
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not load more jobs");
     } finally {
@@ -761,6 +761,14 @@ export function App(): JSX.Element {
       void refreshCompanyWatches(selectedProfileId);
     }
   }, [selectedProfileId, activeTab]);
+
+  // Filters are applied on the server so they cover every match, not only the
+  // pages already loaded. Debounced because the location box is free text.
+  useEffect(() => {
+    if (selectedProfileId === null || activeTab !== "ALL") return;
+    const timer = window.setTimeout(() => void refreshRecommendations(selectedProfileId), 300);
+    return () => window.clearTimeout(timer);
+  }, [jobFilters]);
 
   useEffect(() => {
     if (selectedProfile !== null && !isCreatingProfile) {

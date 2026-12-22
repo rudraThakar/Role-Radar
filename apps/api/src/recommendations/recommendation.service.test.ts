@@ -98,4 +98,51 @@ describe("recommendation service", () => {
     assert.deepEqual(hidden.data, []);
     assert.equal(hidden.page.total, 0);
   });
+
+  it("applies feed filters on the server before paging", async () => {
+    const profileRepository = new InMemoryProfileRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const service = new RecommendationService(profileRepository, jobRepository, new InMemoryJobStateRepository());
+    const profile = await profileRepository.create("user_f", {
+      name: "Backend",
+      domain: "SOFTWARE",
+      experienceMonths: 0,
+      preferredRoles: ["Software Engineer"],
+      preferredLocations: [],
+      preferredWorkModes: [],
+      targetCompanies: [],
+      excludedCompanies: [],
+      includedKeywords: [],
+      excludedKeywords: [],
+      skills: [],
+      seeksEmploymentTypes: []
+    });
+    for (const [index, workMode] of (["ONSITE", "REMOTE", "ONSITE"] as const).entries()) {
+      await jobRepository.create({
+        companyName: `Co${index}`,
+        title: "Software Engineer",
+        normalizedTitle: "software engineer",
+        description: "Build software.",
+        employmentType: "FULL_TIME",
+        seniority: "ENTRY_LEVEL",
+        domains: ["SOFTWARE"],
+        skills: [],
+        locations: ["Pune, India"],
+        workMode,
+        sourceUrl: `https://example.com/jobs/${index}`,
+        applyUrl: `https://example.com/jobs/${index}`,
+        discoveredAt: new Date()
+      });
+    }
+
+    const all = await service.listRecommendations("user_f", profile.id);
+    const remote = await service.listRecommendations("user_f", profile.id, { filters: { workMode: "REMOTE" } });
+    const paged = await service.listRecommendations("user_f", profile.id, { limit: 1 });
+
+    assert.equal(all.page.total, 3);
+    assert.equal(remote.page.total, 1);
+    assert.equal(remote.data[0]?.job.companyName, "Co1");
+    assert.equal(paged.data.length, 1);
+    assert.equal(paged.page.nextOffset, 1);
+  });
 });

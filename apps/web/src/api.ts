@@ -443,12 +443,16 @@ export async function listRecommendations(
   accessToken: string,
   profileId: string,
   offset = 0,
-  limit = 100
+  limit = 100,
+  filters: Record<string, string> = {}
 ): Promise<RecommendationPage> {
-  return apiRequest<RecommendationPage>(
-    `/api/v1/profiles/${profileId}/recommendations?offset=${offset}&limit=${limit}`,
-    { accessToken }
-  );
+  const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  for (const [key, value] of Object.entries(filters)) {
+    if (value.trim().length > 0) query.set(key, value.trim());
+  }
+  return apiRequest<RecommendationPage>(`/api/v1/profiles/${profileId}/recommendations?${query.toString()}`, {
+    accessToken
+  });
 }
 
 export async function setJobState(
