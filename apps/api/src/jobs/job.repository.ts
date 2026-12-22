@@ -346,7 +346,9 @@ export function buildCandidateWhere(profile: CareerProfile): Prisma.JobWhereInpu
   const and: Prisma.JobWhereInput[] = [
     { sourceUrl: { not: { startsWith: "https://jobs.example.local/" } } },
     { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-    { OR: [{ minimumExperienceMonths: null }, { minimumExperienceMonths: { lte: profile.experienceMonths } }] }
+    { OR: [{ minimumExperienceMonths: null }, { minimumExperienceMonths: { lte: profile.experienceMonths } }] },
+    // Mirrors the overqualified rule (stated range ends more than a year below the profile).
+    { OR: [{ maximumExperienceMonths: null }, { maximumExperienceMonths: { gte: profile.experienceMonths - 12 } }] }
   ];
 
   if (profile.domain !== "GENERAL") {

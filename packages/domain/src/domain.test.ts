@@ -11,6 +11,7 @@ import {
   homeCountryKeys,
   jobCountries,
   roleTitleMatchScore,
+  roleTitleMatches,
   suggestProfileTargetsFromText,
   suggestSkillsFromText
 } from "./index.js";
@@ -429,5 +430,96 @@ describe("job niches", () => {
     assert.equal(evaluateEligibility({ ...job, niches: ["CLIMATE"] }, profile).eligibility, "INELIGIBLE");
     assert.notEqual(evaluateEligibility({ ...job, niches: ["WEB3"] }, profile).eligibility, "INELIGIBLE");
     assert.equal(evaluateEligibility(job, profile).eligibility, "INELIGIBLE");
+  });
+});
+
+describe("precise matching", () => {
+  const profile = (overrides: Record<string, unknown> = {}) => ({
+    id: "p", name: "n", domain: "SOFTWARE" as const, experienceMonths: 24, preferredRoles: ["Backend Engineer"],
+    preferredLocations: ["Bengaluru"], preferredWorkModes: [], targetCompanies: [], excludedCompanies: [],
+    includedKeywords: [], excludedKeywords: [], skills: [], seeksEmploymentTypes: [], ...overrides
+  });
+  const job = (overrides: Record<string, unknown> = {}) => ({
+    id: "j", companyName: "Acme", title: "Backend Engineer", normalizedTitle: "backend engineer", description: "",
+    employmentType: "FULL_TIME" as const, seniority: "ENTRY_LEVEL" as const, domains: ["SOFTWARE" as const], skills: [],
+    locations: ["Bengaluru, India"], workMode: "ONSITE" as const, sourceUrl: "https://x.com/jobs/1",
+    applyUrl: "https://x.com/jobs/1", discoveredAt: new Date(), evidence: [], ...overrides
+  });
+  const eligibility = (j: object, p: object) => evaluateEligibility(j as never, p as never).eligibility;
+
+  it("matches cities and metro aliases but not other cities in the same country", () => {
+    assert.notEqual(eligibility(job(), profile()), "INELIGIBLE");
+    assert.notEqual(eligibility(job({ locations: ["Bangalore, Karnataka"] }), profile()), "INELIGIBLE");
+    assert.equal(eligibility(job({ locations: ["Mumbai, India"] }), profile()), "INELIGIBLE");
+    assert.equal(eligibility(job({ locations: ["Pune, India"] }), profile({ preferredLocations: ["Delhi NCR"] })), "INELIGIBLE");
+    assert.notEqual(eligibility(job({ locations: ["Gurugram, India"] }), profile({ preferredLocations: ["Delhi NCR"] })), "INELIGIBLE");
+  });
+
+  it("treats a country preference as any place in that country, and a country-only job as a loose match", () => {
+    assert.notEqual(eligibility(job({ locations: ["Mumbai, India"] }), profile({ preferredLocations: ["India"] })), "INELIGIBLE");
+    assert.equal(eligibility(job({ locations: ["India"] }), profile()), "POSSIBLY_ELIGIBLE");
+  });
+
+  it("enforces required experience and the stated upper range", () => {
+    assert.equal(eligibility(job({ minimumExperienceMonths: 36 }), profile()), "INELIGIBLE");
+    assert.notEqual(eligibility(job({ minimumExperienceMonths: 24 }), profile()), "INELIGIBLE");
+    assert.equal(eligibility(job({ minimumExperienceMonths: 0, maximumExperienceMonths: 24 }), profile({ experienceMonths: 60 })), "INELIGIBLE");
+    assert.notEqual(eligibility(job({ minimumExperienceMonths: 0, maximumExperienceMonths: 24 }), profile({ experienceMonths: 30 })), "INELIGIBLE");
+  });
+
+  it("hides fresher and intern roles from experienced profiles unless they ask for internships", () => {
+    const experienced = profile({ experienceMonths: 60 });
+    assert.equal(eligibility(job({ seniority: "FRESHER" }), experienced), "INELIGIBLE");
+    assert.equal(eligibility(job({ employmentType: "INTERNSHIP" }), experienced), "INELIGIBLE");
+    assert.notEqual(eligibility(job({ employmentType: "INTERNSHIP" }), profile({ experienceMonths: 60, seeksEmploymentTypes: ["INTERNSHIP"] })), "INELIGIBLE");
+  });
+
+  it("matches roles precisely", () => {
+    assert.equal(roleTitleMatches("Backend Developer", "Backend Engineer"), true);
+    assert.equal(roleTitleMatches("Software Engineer II", "Backend Engineer"), true);
+    assert.equal(roleTitleMatches("Software Test Engineer", "Software Engineer"), false);
+    assert.equal(roleTitleMatches("Backend Test Engineer", "Backend Engineer"), false);
+    assert.equal(roleTitleMatches("Data Engineer", "Data Scientist"), false);
+    assert.equal(roleTitleMatches("Data Scientist, NLP", "Data Scientist"), true);
+    assert.equal(roleTitleMatches("ML Engineer", "Machine Learning Engineer"), true);
+    assert.equal(roleTitleMatches("Software Development Manager", "Software Engineer"), false);
+    assert.equal(roleTitleMatches("Firmware Engineer", "Embedded Engineer"), true);
+    assert.equal(roleTitleMatches("Sales Engineer", "Backend Engineer"), false);
+  });
+});
+
+describe("strict experience gate", () => {
+  const fresher = {
+    id: "p", name: "n", domain: "SOFTWARE" as const, experienceMonths: 0, preferredRoles: [], preferredLocations: [],
+    preferredWorkModes: [], targetCompanies: [], excludedCompanies: [], includedKeywords: [], excludedKeywords: [],
+    skills: [], seeksEmploymentTypes: []
+  };
+  const job = (overrides: Record<string, unknown>) => ({
+    id: "j", companyName: "Acme", title: "Engineer", normalizedTitle: "engineer", description: "", employmentType: "FULL_TIME" as const,
+    seniority: "UNKNOWN" as const, domains: ["SOFTWARE" as const], skills: [], locations: ["Pune, India"],
+    workMode: "ONSITE" as const, sourceUrl: "https://x.com/jobs/1", applyUrl: "https://x.com/jobs/1", discoveredAt: new Date(),
+    evidence: [], ...overrides
+  });
+  const verdict = (overrides: Record<string, unknown>, profile = fresher) =>
+    evaluateEligibility(job(overrides) as never, profile as never).eligibility;
+
+  it("never shows a fresher a role that asks for any years", () => {
+    assert.equal(verdict({ minimumExperienceMonths: 96 }), "INELIGIBLE");
+    assert.equal(verdict({ minimumExperienceMonths: 12 }), "INELIGIBLE");
+    assert.equal(verdict({ minimumExperienceMonths: 6 }), "INELIGIBLE");
+    assert.notEqual(verdict({ minimumExperienceMonths: 0 }), "INELIGIBLE");
+  });
+
+  it("hides mid-level and senior roles from freshers even when no number is stated", () => {
+    assert.equal(verdict({ seniority: "MID_LEVEL" }), "INELIGIBLE");
+    assert.equal(verdict({ seniority: "SENIOR" }), "INELIGIBLE");
+    assert.equal(verdict({ seniority: "MID_LEVEL" }, { ...fresher, experienceMonths: 18 }), "INELIGIBLE");
+    assert.notEqual(verdict({ seniority: "MID_LEVEL" }, { ...fresher, experienceMonths: 30 }), "INELIGIBLE");
+  });
+
+  it("ranks postings that state a fitting requirement above ones that never say", () => {
+    const stated = buildRecommendation(job({ minimumExperienceMonths: 0, seniority: "ENTRY_LEVEL" }) as never, fresher as never).score;
+    const unstated = buildRecommendation(job({}) as never, fresher as never).score;
+    assert.ok(stated > unstated, `${stated} > ${unstated}`);
   });
 });

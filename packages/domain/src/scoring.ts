@@ -1,7 +1,7 @@
 import type { CanonicalJob } from "./job.js";
 import type { CareerProfile } from "./profile.js";
 import type { RecommendationExplanation } from "./recommendation.js";
-import { evaluateEligibility } from "./eligibility.js";
+import { countLocationMatches, evaluateEligibility } from "./eligibility.js";
 import { roleTitleMatchScore } from "./role-matching.js";
 import { countMatches, normalizeText } from "./text.js";
 
@@ -98,8 +98,10 @@ function experienceAndGraduationScore(job: CanonicalJob, profile: CareerProfile)
     profile.graduationYear === undefined ||
     job.eligibleGraduationYears.includes(profile.graduationYear);
 
+  // A stated requirement the profile meets beats a posting that never says.
+  const experienceStated = job.minimumExperienceMonths !== undefined || job.seniority !== "UNKNOWN";
   if (experienceFits && graduationFits) {
-    return 1;
+    return experienceStated ? 1 : 0.6;
   }
 
   if (experienceFits || graduationFits) {
@@ -116,7 +118,7 @@ function locationWorkModeScore(job: CanonicalJob, profile: CareerProfile): numbe
 
   const workModeFits = job.workMode === "UNKNOWN" || profile.preferredWorkModes.includes(job.workMode);
   const locationFits =
-    profile.preferredLocations.length === 0 || countMatches(profile.preferredLocations, job.locations) > 0;
+    profile.preferredLocations.length === 0 || countLocationMatches(profile.preferredLocations, job.locations) > 0;
 
   if (workModeFits && locationFits) {
     return 1;

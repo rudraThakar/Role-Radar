@@ -854,7 +854,7 @@ export function App(): JSX.Element {
             </div>
             <strong>RoleRadar</strong>
           </div>
-          <span>Career intelligence for targeted roles · <a href="/boards">Browse niche boards</a></span>
+          <span>Career intelligence for targeted roles</span>
         </nav>
         <section className="empty-state auth-loading">
           <RefreshCw size={28} aria-hidden="true" />
@@ -875,7 +875,9 @@ export function App(): JSX.Element {
             </div>
             <strong>RoleRadar</strong>
           </div>
-          <span>Career intelligence for targeted roles</span>
+          <span>
+            <a href="/boards">Browse jobs by niche</a>
+          </span>
         </nav>
 
         <section className="auth-hero">
@@ -885,6 +887,11 @@ export function App(): JSX.Element {
             <p>
               RoleRadar keeps your search focused on experience, location, resume signals, and the company portals you
               care about.
+            </p>
+            <p>
+              <a className="primary-button" href="/boards" style={{ display: "inline-block", textDecoration: "none" }}>
+                Browse remote, web3, climate &amp; AI jobs — no account needed
+              </a>
             </p>
           </div>
 
@@ -1017,6 +1024,9 @@ export function App(): JSX.Element {
             </button>
           ))}
         </nav>
+        <a className="secondary-button" href="/boards" style={{ textDecoration: "none" }}>
+          Niche boards
+        </a>
         <div className="account-menu">
           <div className="account-avatar">
             <UserRound size={17} aria-hidden="true" />
@@ -1878,6 +1888,9 @@ export function App(): JSX.Element {
 
                 <div className="job-meta">
                   {job.companyStage === "STARTUP" && <span>Startup</span>}
+                  <span className={job.minimumExperienceMonths === undefined ? "" : "experience-required"}>
+                    {formatExperienceRequirement(job)}
+                  </span>
                   <span>{formatDomain(job.seniority)}</span>
                   <span>{formatDomain(job.workMode)}</span>
                   {(job.niches ?? []).filter((niche) => niche !== "REMOTE").map((niche) => (
@@ -2031,6 +2044,18 @@ function formatDomain(value: string): string {
     .split("_")
     .map((part) => part[0]?.toUpperCase() + part.slice(1))
     .join(" ");
+}
+
+function formatExperienceRequirement(job: Job): string {
+  const min = job.minimumExperienceMonths;
+  if (min === undefined) return "Experience not stated";
+  const years = (months: number): string => {
+    const value = months / 12;
+    return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  };
+  if (min === 0 && job.maximumExperienceMonths === undefined) return "Freshers welcome";
+  if (job.maximumExperienceMonths !== undefined) return `${years(min)}–${years(job.maximumExperienceMonths)} yrs experience`;
+  return `${years(min)}+ yrs experience`;
 }
 
 function formatDomainList(values: string[]): string {

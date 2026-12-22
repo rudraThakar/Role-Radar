@@ -145,6 +145,8 @@ export interface Job {
   seniority: string;
   domains: string[];
   skills: string[];
+  minimumExperienceMonths?: number;
+  maximumExperienceMonths?: number;
   niches?: string[];
   locations: string[];
   workMode: string;
