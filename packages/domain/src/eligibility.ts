@@ -43,9 +43,9 @@ export function evaluateEligibility(job: CanonicalJob, profile: CareerProfile): 
   if (
     job.minimumExperienceMonths === undefined &&
     job.seniority === "MID_LEVEL" &&
-    profile.experienceMonths < 12
+    profile.experienceMonths < 24
   ) {
-    return ineligible("Role is mid-level and this profile has under a year of experience", {
+    return ineligible("Role is mid-level and this profile has under two years of experience", {
       jobSeniority: job.seniority,
       profileExperienceMonths: profile.experienceMonths
     });

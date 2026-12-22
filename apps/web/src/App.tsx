@@ -1888,6 +1888,9 @@ export function App(): JSX.Element {
 
                 <div className="job-meta">
                   {job.companyStage === "STARTUP" && <span>Startup</span>}
+                  <span className={job.minimumExperienceMonths === undefined ? "" : "experience-required"}>
+                    {formatExperienceRequirement(job)}
+                  </span>
                   <span>{formatDomain(job.seniority)}</span>
                   <span>{formatDomain(job.workMode)}</span>
                   {(job.niches ?? []).filter((niche) => niche !== "REMOTE").map((niche) => (
@@ -2041,6 +2044,18 @@ function formatDomain(value: string): string {
     .split("_")
     .map((part) => part[0]?.toUpperCase() + part.slice(1))
     .join(" ");
+}
+
+function formatExperienceRequirement(job: Job): string {
+  const min = job.minimumExperienceMonths;
+  if (min === undefined) return "Experience not stated";
+  const years = (months: number): string => {
+    const value = months / 12;
+    return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  };
+  if (min === 0 && job.maximumExperienceMonths === undefined) return "Freshers welcome";
+  if (job.maximumExperienceMonths !== undefined) return `${years(min)}–${years(job.maximumExperienceMonths)} yrs experience`;
+  return `${years(min)}+ yrs experience`;
 }
 
 function formatDomainList(values: string[]): string {

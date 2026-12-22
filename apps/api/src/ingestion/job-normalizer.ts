@@ -90,6 +90,13 @@ function inferSeniority(title: string, text: string, experience: ExperienceRange
   if (experience.minimumMonths !== undefined && experience.minimumMonths >= 24) return "MID_LEVEL";
   if (experience.minimumMonths !== undefined) return "ENTRY_LEVEL";
   if (/\b(fresher|new grad|new graduate|entry level|entry-level|early career)\b/.test(text)) return "FRESHER";
+  // Descriptions of senior hires often skip numbers: "we are looking for a seasoned engineer to lead a team of 6".
+  if (
+    /\b(?:looking for|seeking|looking to hire|hiring)\s+(?:an?\s+)?(?:highly\s+)?(?:experienced|seasoned|senior|lead|principal|staff)\b/.test(text) ||
+    /\b(?:lead|leading|manage|managing)\s+(?:a\s+)?(?:team|squad|group)\s+of\b/.test(text)
+  ) {
+    return "SENIOR";
+  }
   // No evidence either way: do not invent a level.
   return seniorityLevels.includes("UNKNOWN") ? "UNKNOWN" : "MID_LEVEL";
 }
@@ -114,44 +121,96 @@ const numberWords: Record<string, number> = {
   fifteen: 15
 };
 const numberToken = `\\d+(?:\\.\\d+)?|${Object.keys(numberWords).join("|")}`;
+// Matches "8 years", "8+ years", "8 plus yrs", "five (5) years", "3-5 years", "3 to 5+ years", "6 months".
 const durationPattern = new RegExp(
-  `(?<![\\w.])(${numberToken})\\s*(?:\\+|\\(\\+\\)|or more|or above)?\\s*(?:(?:-|–|—|to)\\s*(${numberToken})\\s*\\+?\\s*)?(years?|yrs?|months?)\\b`,
+  `(?<![\\w.])(${numberToken})\\)?\\s*(?:\\+|\\(\\+\\)|plus|or more|or above|or greater)?\\s*(?:(?:-|–|—|to)\\s*(${numberToken})\\s*\\+?\\s*)?(years?|yrs?|months?)\\b`,
   "g"
 );
-const experienceContext = /\b(experience|experienced|exp|expertise|background|track record|hands[ -]on|proven|working|worked|professional|industry)\b/;
-const nonRequirementContext = /\b(founded|since|anniversary|history|ago|old|in business|of innovation|of growth|of excellence|of leadership|warranty|lifespan|contract|term|tenure|bond|probation)\b/;
+const experienceContext = /\b(experience|experienced|exp|expertise|background|track record|hands[ -]on|proven|working|worked|professional|industry|in|of|with|using|building|developing|designing|as a|as an)\b/;
+const experienceKeyword = /\b(experience|experienced|exp|expertise|background|track record|hands[ -]on|proven|professional|industry)\b/;
+const requirementLead = /\b(minimum|min|at least|atleast|over|more than|require[ds]?|requirements?|must have|needs?|should have|have)\b[^.;]{0,30}$/;
+// Words right after the number that make it something other than required experience.
+// 4+ years merely "preferred" still means the posting targets experienced hires.
+const preferredSeniorThresholdMonths = 48;
+const nonRequirementAfter = /^\s*(?:of\s+)?(?:ago|old|contract|term|bond|probation|tenure|warranty|lifespan|validity|notice|retention|vesting|lock|service agreement|in business|innovation|growth|excellence|leadership|history|anniversary)\b/;
+const nonRequirementBefore = /\b(founded|anniversary|notice period|bond|probation|warranty|valid for)\b[^.;]{0,25}$/;
 const nonRequirementPrefix = /\b(within|in the (?:next|last|past)|over the (?:next|last|past)|last|past|next|first|every|after|than|under|less than)\s*$/;
-const optionalSectionMarker = /\b(preferred|nice to have|good to have|bonus|desirable|ideally|a plus|is a plus|would be a plus)\b/;
+const optionalHeader = /\b(preferred qualifications?|preferred skills?|preferred experience|nice[- ]to[- ]haves?|good[- ]to[- ]haves?|bonus points?|bonus qualifications?|desirable|what(?:'s| is) a plus|pluses|extra credit)\b|\bpreferred\s*:/g;
+const requiredHeader = /\b(minimum qualifications?|basic qualifications?|required qualifications?|requirements?|what you(?:'ll| will) need|what we(?:'re| are) looking for|you have|you bring|who you are|must[- ]haves?|qualifications?|skills (?:and|&) experience|eligibility|about you|responsibilities|what you(?:'ll| will) do|the role|about the (?:role|job|position))\b/g;
+// Marks the sentence optional wherever it sits; "ideally"/"desirable" only qualify what comes after them.
+const optionalInlineAnywhere = /\b(is a plus|are a plus|would be a plus|a big plus|nice to have|good to have|preferred but|bonus points?)\b/;
+const optionalInlineBefore = /\b(ideally|desirable|preferably|preferred)\b/;
+
+function headerRanges(text: string, pattern: RegExp): Array<[number, number]> {
+  return [...text.matchAll(pattern)].map((match) => [match.index ?? 0, (match.index ?? 0) + match[0].length]);
+}
 
 export function inferExperienceRange(sourceText: string): ExperienceRange {
   const text = sourceText.toLowerCase().replace(/\s+/g, " ");
-  const optionalIndex = text.search(optionalSectionMarker);
-  // Anything after "preferred qualifications" is not a hard requirement.
-  const requiredText = optionalIndex > 200 ? text.slice(0, optionalIndex) : text;
+  const optionalRanges = headerRanges(text, optionalHeader);
+  const optionalStarts = optionalRanges.map(([start]) => start);
+  // "Preferred qualifications" also contains the word "qualifications"; do not count it as a required header.
+  const requiredStarts = headerRanges(text, requiredHeader)
+    .filter(([start]) => !optionalRanges.some(([from, to]) => start >= from && start < to + 1))
+    .map(([start]) => start);
+
+  // A duration is optional when the closest section header before it is a
+  // "preferred / nice to have" one, or when its own sentence says so. Compensation
+  // words such as "bonus" elsewhere in the posting no longer hide real requirements.
+  const isOptional = (index: number, sentence: string, sentenceStart: number): boolean => {
+    if (optionalInlineAnywhere.test(sentence)) return true;
+    if (optionalInlineBefore.test(text.slice(sentenceStart, index))) return true;
+    const lastOptional = Math.max(-1, ...optionalStarts.filter((position) => position < index));
+    const lastRequired = Math.max(-1, ...requiredStarts.filter((position) => position < index));
+    return lastOptional > lastRequired;
+  };
 
   let minimumMonths: number | undefined;
   let maximumMonths: number | undefined;
+  let optionalYears = 0;
 
-  for (const match of requiredText.matchAll(durationPattern)) {
+  for (const match of text.matchAll(durationPattern)) {
     const start = match.index ?? 0;
     const end = start + match[0].length;
-    const before = requiredText.slice(Math.max(0, start - 80), start);
-    const after = requiredText.slice(end, end + 80);
-    const around = `${before} ${match[0]} ${after}`;
+    const before = text.slice(Math.max(0, start - 80), start);
+    const after = text.slice(end, end + 80);
 
-    if (nonRequirementPrefix.test(before.slice(-25)) || nonRequirementContext.test(around)) continue;
-    if (!experienceContext.test(around)) continue;
+    if (nonRequirementPrefix.test(before.slice(-25)) || nonRequirementAfter.test(after) || nonRequirementBefore.test(before)) continue;
 
-    const unitMonths = match[3]?.startsWith("m") === true ? 1 : 12;
+    const sentenceStart = Math.max(text.lastIndexOf(".", start), text.lastIndexOf(";", start), text.lastIndexOf("•", start)) + 1;
+    const sentenceEnd = (() => {
+      const candidates = [text.indexOf(".", end), text.indexOf(";", end), text.indexOf("•", end)].filter((position) => position >= 0);
+      return candidates.length === 0 ? text.length : Math.min(...candidates);
+    })();
+    const sentence = text.slice(sentenceStart, sentenceEnd);
+
+    const isMonths = match[3]?.startsWith("m") === true;
+    // Short month counts are usually contract/internship lengths, not experience.
+    const explicitExperience = experienceKeyword.test(sentence) || requirementLead.test(before) || match[0].includes("+");
+    if (isMonths && !explicitExperience) continue;
+    if (!explicitExperience && !experienceContext.test(after.slice(0, 20))) continue;
+    if (isOptional(start, sentence, sentenceStart)) {
+      // Not required, but a "preferred 8 years" posting is still aimed at seniors.
+      if (!isMonths) optionalYears = Math.max(optionalYears, Math.round((parseNumber(match[1]) ?? 0) * 12));
+      continue;
+    }
+
+    const unitMonths = isMonths ? 1 : 12;
     const low = parseNumber(match[1]);
     const high = parseNumber(match[2]);
     if (low === undefined) continue;
+    // Real experience requirements are far below 40 years; larger numbers are dates or counts.
+    if (low * unitMonths > 40 * 12) continue;
 
     const lowMonths = Math.round(low * unitMonths);
     if (minimumMonths === undefined || lowMonths > minimumMonths) {
       minimumMonths = lowMonths;
       maximumMonths = high === undefined ? undefined : Math.round(high * unitMonths);
     }
+  }
+
+  if (minimumMonths === undefined && optionalYears >= preferredSeniorThresholdMonths && optionalYears <= 40 * 12) {
+    minimumMonths = optionalYears;
   }
 
   if (minimumMonths !== undefined) {

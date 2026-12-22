@@ -98,8 +98,10 @@ function experienceAndGraduationScore(job: CanonicalJob, profile: CareerProfile)
     profile.graduationYear === undefined ||
     job.eligibleGraduationYears.includes(profile.graduationYear);
 
+  // A stated requirement the profile meets beats a posting that never says.
+  const experienceStated = job.minimumExperienceMonths !== undefined || job.seniority !== "UNKNOWN";
   if (experienceFits && graduationFits) {
-    return 1;
+    return experienceStated ? 1 : 0.6;
   }
 
   if (experienceFits || graduationFits) {

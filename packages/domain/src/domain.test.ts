@@ -487,3 +487,39 @@ describe("precise matching", () => {
     assert.equal(roleTitleMatches("Sales Engineer", "Backend Engineer"), false);
   });
 });
+
+describe("strict experience gate", () => {
+  const fresher = {
+    id: "p", name: "n", domain: "SOFTWARE" as const, experienceMonths: 0, preferredRoles: [], preferredLocations: [],
+    preferredWorkModes: [], targetCompanies: [], excludedCompanies: [], includedKeywords: [], excludedKeywords: [],
+    skills: [], seeksEmploymentTypes: []
+  };
+  const job = (overrides: Record<string, unknown>) => ({
+    id: "j", companyName: "Acme", title: "Engineer", normalizedTitle: "engineer", description: "", employmentType: "FULL_TIME" as const,
+    seniority: "UNKNOWN" as const, domains: ["SOFTWARE" as const], skills: [], locations: ["Pune, India"],
+    workMode: "ONSITE" as const, sourceUrl: "https://x.com/jobs/1", applyUrl: "https://x.com/jobs/1", discoveredAt: new Date(),
+    evidence: [], ...overrides
+  });
+  const verdict = (overrides: Record<string, unknown>, profile = fresher) =>
+    evaluateEligibility(job(overrides) as never, profile as never).eligibility;
+
+  it("never shows a fresher a role that asks for any years", () => {
+    assert.equal(verdict({ minimumExperienceMonths: 96 }), "INELIGIBLE");
+    assert.equal(verdict({ minimumExperienceMonths: 12 }), "INELIGIBLE");
+    assert.equal(verdict({ minimumExperienceMonths: 6 }), "INELIGIBLE");
+    assert.notEqual(verdict({ minimumExperienceMonths: 0 }), "INELIGIBLE");
+  });
+
+  it("hides mid-level and senior roles from freshers even when no number is stated", () => {
+    assert.equal(verdict({ seniority: "MID_LEVEL" }), "INELIGIBLE");
+    assert.equal(verdict({ seniority: "SENIOR" }), "INELIGIBLE");
+    assert.equal(verdict({ seniority: "MID_LEVEL" }, { ...fresher, experienceMonths: 18 }), "INELIGIBLE");
+    assert.notEqual(verdict({ seniority: "MID_LEVEL" }, { ...fresher, experienceMonths: 30 }), "INELIGIBLE");
+  });
+
+  it("ranks postings that state a fitting requirement above ones that never say", () => {
+    const stated = buildRecommendation(job({ minimumExperienceMonths: 0, seniority: "ENTRY_LEVEL" }) as never, fresher as never).score;
+    const unstated = buildRecommendation(job({}) as never, fresher as never).score;
+    assert.ok(stated > unstated, `${stated} > ${unstated}`);
+  });
+});
