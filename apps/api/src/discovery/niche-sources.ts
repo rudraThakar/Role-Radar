@@ -42,6 +42,16 @@ export const nicheSources: NicheSource[] = [
   // Fintech, open source
   ["razorpay-greenhouse", "Razorpay", "https://boards.greenhouse.io/razorpaysoftwareprivatelimited", "GREENHOUSE", [...software, ...business], ["FINTECH"]],
   ["mozilla-greenhouse", "Mozilla", "https://boards.greenhouse.io/mozilla", "GREENHOUSE", software, ["OPEN_SOURCE"]],
+  // Additional verified boards
+  ["block-greenhouse", "Block", "https://boards.greenhouse.io/block", "GREENHOUSE", [...software, ...business], ["FINTECH"]],
+  ["sofi-greenhouse", "SoFi", "https://boards.greenhouse.io/sofi", "GREENHOUSE", [...software, ...business], ["FINTECH"]],
+  ["instructure-ashby", "Instructure", "https://jobs.ashbyhq.com/instructure", "ASHBY", software, ["EDTECH"]],
+  ["khanacademy-greenhouse", "Khan Academy", "https://boards.greenhouse.io/khanacademy", "GREENHOUSE", software, ["EDTECH"]],
+  ["agoda-greenhouse", "Agoda", "https://boards.greenhouse.io/agoda", "GREENHOUSE", [...software, ...business], []],
+  ["kayak-ashby", "KAYAK", "https://jobs.ashbyhq.com/kayak", "ASHBY", software, []],
+  ["newrelic-greenhouse", "New Relic", "https://boards.greenhouse.io/newrelic", "GREENHOUSE", software, []],
+  ["tripadvisor-greenhouse", "Tripadvisor", "https://boards.greenhouse.io/tripadvisor", "GREENHOUSE", software, []],
+  ["atlan-ashby", "Atlan", "https://jobs.ashbyhq.com/atlan", "ASHBY", software, [], "STARTUP"],
   // Remote-first employers
   ["oyster-ashby", "Oyster", "https://jobs.ashbyhq.com/oyster", "ASHBY", [...software, ...business], [], "STARTUP"],
   ["toptal-lever", "Toptal", "https://jobs.lever.co/toptal", "LEVER", [...software, ...business], []],
