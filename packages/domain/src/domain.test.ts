@@ -393,7 +393,26 @@ describe("job niches", () => {
   });
 
   it("adds REMOTE for remote jobs and keeps source hints", () => {
-    assert.deepEqual(classifyJobNiches({ ...base, workMode: "REMOTE" }, ["WEB3"]), ["REMOTE", "WEB3"]);
+    assert.deepEqual(classifyJobNiches({ ...base, workMode: "REMOTE", domains: ["SOFTWARE"] }, ["WEB3"]), ["REMOTE", "WEB3"]);
+  });
+
+  it("does not let a company hint tag sales, legal or finance roles", () => {
+    for (const [title, domains] of [
+      ["Enterprise Account Executive", ["SALES"]],
+      ["Contracts Manager", ["GENERAL"]],
+      ["Financial Analyst", ["FINANCE"]],
+      ["Recruiter", ["HUMAN_RESOURCES"]]
+    ] as const) {
+      assert.deepEqual(classifyJobNiches({ ...base, title, domains: [...domains] }, ["AI"]), [], title);
+    }
+    assert.deepEqual(classifyJobNiches({ ...base, title: "Machine Learning Engineer", domains: ["DATA_ML"] }, ["AI"]), ["AI"]);
+  });
+
+  it("still tags a non-core role when its own text names the niche", () => {
+    assert.deepEqual(
+      classifyJobNiches({ ...base, title: "Sales Lead, Blockchain Infrastructure", domains: ["SALES"] }, ["AI"]),
+      ["WEB3"]
+    );
   });
 
   it("makes jobs outside a profile's niches ineligible", () => {

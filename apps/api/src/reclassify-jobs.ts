@@ -1,5 +1,6 @@
-import { jobCountries } from "@roleradar/domain";
+import { classifyJobNiches, jobCountries } from "@roleradar/domain";
 
+import { nicheHintsFor } from "./discovery/niche-sources.js";
 import { normalizeRawJobPosting } from "./ingestion/job-normalizer.js";
 import { prisma } from "./shared/prisma.js";
 
@@ -31,7 +32,7 @@ async function main(): Promise<void> {
         where: { id: job.id },
         data: {
           countries: jobCountries(job),
-          niches: [...new Set([...job.niches, ...(normalized.niches ?? [])])],
+          niches: classifyJobNiches(normalized, job.sourceId === null ? [] : nicheHintsFor({ id: job.sourceId, careersUrl: "" })),
           domains: normalized.domains as never,
           seniority: normalized.seniority,
           employmentType: normalized.employmentType,

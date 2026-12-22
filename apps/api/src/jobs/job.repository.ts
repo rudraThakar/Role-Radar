@@ -376,7 +376,8 @@ function mergeJob(existing: CanonicalJob, incoming: CreateJobInput): CanonicalJo
     // Classification and experience come from the latest posting text so
     // improved rules replace stale values instead of accumulating them.
     domains: incoming.domains,
-    niches: unique([...(existing.niches ?? []), ...(incoming.niches ?? [])]),
+    // Niches are recomputed from the latest posting (and its source), so they replace rather than accumulate.
+    niches: incoming.niches ?? existing.niches ?? [],
     skills: unique([...existing.skills, ...incoming.skills]),
     locations: unique([...existing.locations, ...incoming.locations]),
     sourceUrl: useIncomingUrl ? incoming.sourceUrl : existing.sourceUrl,

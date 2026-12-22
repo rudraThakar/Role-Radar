@@ -1,4 +1,4 @@
-import { buildRecommendation, type CanonicalJob, type CareerProfile } from "@roleradar/domain";
+import { buildRecommendation, classifyJobNiches, type CanonicalJob, type CareerProfile } from "@roleradar/domain";
 
 import type { CompanyWatch } from "../company-watches/company-watch.types.js";
 import { normalizeRawJobPosting } from "../ingestion/job-normalizer.js";
@@ -178,10 +178,7 @@ export class ProfileDiscoveryService {
         try {
           const normalizedJob = normalizeRawJobPosting(rawJob);
           if (source.stage !== undefined) normalizedJob.companyStage = source.stage;
-          const nicheHints = nicheHintsFor(source);
-          if (nicheHints.length > 0) {
-            normalizedJob.niches = [...new Set([...(normalizedJob.niches ?? []), ...nicheHints])];
-          }
+          normalizedJob.niches = classifyJobNiches(normalizedJob, nicheHintsFor(source));
           const persisted = await this.jobRepository.upsertBySourceUrl(normalizedJob);
           seenJobIds.add(persisted.job.id);
           result.normalized += 1;

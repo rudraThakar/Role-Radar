@@ -1,4 +1,4 @@
-import type { CanonicalJob } from "./job.js";
+import type { CanonicalJob, ProfileDomain } from "./job.js";
 import { normalizeText } from "./text.js";
 
 export const jobNiches = [
@@ -74,12 +74,36 @@ const compiled = Object.fromEntries(
   ])
 ) as Record<Exclude<JobNiche, "REMOTE">, Array<{ term: string; pattern: RegExp; weak: boolean }>>;
 
+const productDomains: ProfileDomain[] = ["SOFTWARE", "DATA_ML", "RESEARCH", "PRODUCT", "DESIGN"];
+const hardwareDomains: ProfileDomain[] = ["DIGITAL_HARDWARE", "EMBEDDED", "ELECTRICAL", "MECHANICAL", "CIVIL"];
+
+// A company-level hint ("this employer works in climate") only covers roles
+// that do the niche's work. Sales, legal, finance, HR and similar roles at the
+// same employer need their own textual evidence.
+const hintCoreDomains: Record<Exclude<JobNiche, "REMOTE">, ProfileDomain[]> = {
+  WEB3: productDomains,
+  CLIMATE: [...productDomains, ...hardwareDomains],
+  AI: productDomains,
+  FINTECH: productDomains,
+  HEALTHTECH: productDomains,
+  CYBERSECURITY: productDomains,
+  EDTECH: productDomains,
+  GAMING: productDomains,
+  SPACE: [...productDomains, ...hardwareDomains],
+  OPEN_SOURCE: productDomains
+};
+
 export function classifyJobNiches(
-  job: Pick<CanonicalJob, "title" | "description" | "companyName" | "workMode">,
+  job: Pick<CanonicalJob, "title" | "description" | "companyName" | "workMode"> & { domains?: readonly ProfileDomain[] },
   hints: readonly JobNiche[] = []
 ): JobNiche[] {
-  const found = new Set<JobNiche>(hints);
+  const found = new Set<JobNiche>();
   if (job.workMode === "REMOTE") found.add("REMOTE");
+  const domains = job.domains ?? [];
+  for (const hint of hints) {
+    if (hint === "REMOTE") continue;
+    if (domains.some((domain) => hintCoreDomains[hint].includes(domain))) found.add(hint);
+  }
 
   const headline = normalizeText(`${job.title} ${job.companyName}`);
   const description = normalizeText(job.description);
