@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import argon2 from "argon2";
 import jwt from "jsonwebtoken";
@@ -114,6 +114,19 @@ export class AuthService {
     }
 
     return user;
+  }
+
+  createCsrfToken(refreshToken: string): string {
+    return createHmac("sha256", this.jwtSecret)
+      .update("roleradar-refresh-csrf\0")
+      .update(refreshToken)
+      .digest("base64url");
+  }
+
+  verifyCsrfToken(refreshToken: string, csrfToken: string): boolean {
+    const expected = Buffer.from(this.createCsrfToken(refreshToken));
+    const supplied = Buffer.from(csrfToken);
+    return expected.length === supplied.length && timingSafeEqual(expected, supplied);
   }
 
   private signAccessToken(user: AuthUser): string {

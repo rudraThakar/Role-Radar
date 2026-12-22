@@ -6,6 +6,8 @@ import { InMemoryRefreshSessionRepository } from "./auth/refresh-session.reposit
 import { InMemoryUserRepository } from "./auth/user.repository.js";
 import { InMemoryCompanyWatchRepository } from "./company-watches/company-watch.repository.js";
 import { InMemoryDiscoverySourceRepository } from "./discovery/discovery-source.repository.js";
+import { QueuedDiscoveryService } from "./discovery/queued-discovery.service.js";
+import { InMemoryQueuedDiscoveryRunRepository } from "./discovery/queued-discovery-run.repository.js";
 import { InMemoryJobStateRepository } from "./job-states/job-state.repository.js";
 import { InMemoryJobRepository } from "./jobs/job.repository.js";
 import { InMemoryNotificationRepository } from "./notifications/notification.repository.js";
@@ -39,17 +41,32 @@ const careerPageFetcher: CareerPageFetcher = {
     ];
   }
 };
-const discoverySourceRepository = new InMemoryDiscoverySourceRepository([
+const discoverySource = {
+  id: "acme-test",
+  companyName: "Acme India",
+  careersUrl: "https://careers.acme.example/jobs",
+  provider: "HTML" as const,
+  domains: ["SOFTWARE" as const],
+  locations: ["Bengaluru"],
+  roleKeywords: ["backend"]
+};
+const discoverySourceRepository = new InMemoryDiscoverySourceRepository([discoverySource]);
+const queuedJobs: unknown[] = [];
+const queuedDiscoveryService = new QueuedDiscoveryService(
+  new InMemoryDiscoverySourceRepository([discoverySource]),
   {
-    id: "acme-test",
-    companyName: "Acme India",
-    careersUrl: "https://careers.acme.example/jobs",
-    provider: "HTML",
-    domains: ["SOFTWARE"],
-    locations: ["Bengaluru"],
-    roleKeywords: ["backend"]
-  }
-]);
+    async addBulk(jobs) {
+      queuedJobs.push(...jobs);
+      return jobs.map((_, index) => ({ id: `queued-job-${index}` }));
+    },
+    async getJobCounts() {
+      return { waiting: queuedJobs.length, active: 0, delayed: 0, failed: 0, completed: 0 };
+    }
+  },
+  new InMemoryQueuedDiscoveryRunRepository(),
+  [],
+  () => "queued-run-e2e"
+);
 
 const app = createApp({
   careerPageFetcher,
@@ -61,7 +78,9 @@ const app = createApp({
   jwtSecret: "e2e-test-secret-that-is-at-least-32-characters",
   notificationRepository: new InMemoryNotificationRepository(),
   profileRepository: new InMemoryProfileRepository(),
+  queuedDiscoveryService,
   readinessCheck: async () => undefined,
+  redisReadinessCheck: async () => undefined,
   refreshSessionRepository: new InMemoryRefreshSessionRepository(),
   resumeFileStorage,
   resumeRepository: new InMemoryResumeRepository(),
@@ -86,9 +105,10 @@ after(async () => {
 });
 
 test("core user journey works through the HTTP API", async () => {
-  const readiness = await request<{ status: string; database: string }>("/ready");
+  const readiness = await request<{ status: string; database: string; redis: string }>("/ready");
   assert.equal(readiness.status, 200);
   assert.equal(readiness.body.database, "reachable");
+  assert.equal(readiness.body.redis, "reachable");
 
   const registration = await request<AuthResult>("/api/v1/auth/register", {
     method: "POST",
@@ -100,7 +120,43 @@ test("core user journey works through the HTTP API", async () => {
   });
   assert.equal(registration.status, 201);
   assert.equal(registration.body.data.user.email, "journey@example.com");
+  assert.equal("refreshToken" in registration.body.data, false);
+  assert.ok(registration.body.data.csrfToken.length > 20);
+  const refreshCookie = registration.headers.get("set-cookie");
+  assert.match(refreshCookie ?? "", /roleradar\.refresh=/);
+  assert.match(refreshCookie ?? "", /HttpOnly/i);
   const accessToken = registration.body.data.accessToken;
+
+  const refreshWithoutCsrf = await request<{ error: string }>("/api/v1/auth/refresh", {
+    method: "POST",
+    headers: { cookie: refreshCookie ?? "" }
+  });
+  assert.equal(refreshWithoutCsrf.status, 403);
+
+  const refreshed = await request<AuthResult>("/api/v1/auth/refresh", {
+    method: "POST",
+    headers: {
+      cookie: refreshCookie ?? "",
+      "x-csrf-token": registration.body.data.csrfToken
+    }
+  });
+  assert.equal(refreshed.status, 200);
+  assert.equal("refreshToken" in refreshed.body.data, false);
+
+  const publicCatalogWrite = await request<{ error: string }>("/api/v1/jobs", {
+    method: "POST",
+    accessToken,
+    body: {}
+  });
+  assert.equal(publicCatalogWrite.status, 401);
+
+  const internalCatalogWrite = await request<{ error: string }>("/api/v1/jobs", {
+    method: "POST",
+    accessToken,
+    headers: { "x-cron-secret": "e2e-cron-secret" },
+    body: {}
+  });
+  assert.equal(internalCatalogWrite.status, 400);
 
   const profileResponse = await request<{ data: { id: string; domain: string } }>("/api/v1/profiles", {
     method: "POST",
@@ -196,20 +252,84 @@ test("core user journey works through the HTTP API", async () => {
   const completedRun = await waitForScheduledRun(scheduledRun.body.data.runId);
   assert.equal(completedRun.status, "COMPLETED");
   assert.equal(completedRun.summary?.profilesChecked, 1);
+
+  const queuedRun = await request<{ data: { runId: string; sourcesQueued: number } }>(
+    "/api/v1/internal/schedules/discovery/queue",
+    {
+      method: "POST",
+      headers: { "x-cron-secret": "e2e-cron-secret" }
+    }
+  );
+  assert.equal(queuedRun.status, 202);
+  assert.deepEqual(queuedRun.body.data, { runId: "queued-run-e2e", sourcesQueued: 1 });
+  assert.equal(queuedJobs.length, 1);
+
+  const queuedStatus = await request<{
+    data: {
+      id: string;
+      status: string;
+      sourcesTotal: number;
+      sourcesSucceeded: number;
+      sourcesFailed: number;
+      sources: Array<{ sourceId: string; status: string; attempts: number; lastError: string | null }>;
+    };
+  }>(`/api/v1/internal/schedules/discovery/queue/${queuedRun.body.data.runId}`, {
+    headers: { "x-cron-secret": "e2e-cron-secret" }
+  });
+  assert.equal(queuedStatus.status, 200);
+  assert.deepEqual(queuedStatus.body.data, {
+    id: "queued-run-e2e",
+    status: "QUEUED",
+    sourcesTotal: 1,
+    sourcesSucceeded: 0,
+    sourcesFailed: 0,
+    sources: [
+      { sourceId: "acme-test", status: "QUEUED", attempts: 0, lastError: null }
+    ]
+  });
+
+  const replayWithoutFailures = await request<{ error: string }>(
+    `/api/v1/internal/schedules/discovery/queue/${queuedRun.body.data.runId}/retry-failed`,
+    {
+      method: "POST",
+      headers: { "x-cron-secret": "e2e-cron-secret" }
+    }
+  );
+  assert.equal(replayWithoutFailures.status, 409);
+  assert.match(replayWithoutFailures.body.error, /has no failed sources/);
+
+  const unauthorizedMetrics = await request<{ error: string }>(
+    "/api/v1/internal/schedules/discovery/queue/metrics"
+  );
+  assert.equal(unauthorizedMetrics.status, 401);
+
+  const queueMetrics = await request<{
+    data: { waiting: number; active: number; delayed: number; failed: number; completed: number };
+  }>("/api/v1/internal/schedules/discovery/queue/metrics", {
+    headers: { "x-cron-secret": "e2e-cron-secret" }
+  });
+  assert.equal(queueMetrics.status, 200);
+  assert.deepEqual(queueMetrics.body.data, {
+    waiting: 1,
+    active: 0,
+    delayed: 0,
+    failed: 0,
+    completed: 0
+  });
 });
 
 interface AuthResult {
   data: {
     user: { id: string; email: string };
     accessToken: string;
-    refreshToken: string;
+    csrfToken: string;
   };
 }
 
 async function request<TBody>(
   path: string,
   options: { method?: string; accessToken?: string; body?: unknown; headers?: Record<string, string> } = {}
-): Promise<{ status: number; body: TBody }> {
+): Promise<{ status: number; body: TBody; headers: Headers }> {
   const headers = new Headers();
   for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value);
   if (options.body !== undefined) headers.set("content-type", "application/json");
@@ -221,7 +341,7 @@ async function request<TBody>(
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) })
   });
   const body = (await response.json()) as TBody;
-  return { status: response.status, body };
+  return { status: response.status, body, headers: response.headers };
 }
 
 async function waitForScheduledRun(

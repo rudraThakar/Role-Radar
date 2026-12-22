@@ -18,44 +18,97 @@ export interface JobRecommendation extends RecommendationExplanation {
   state?: JobStateValue;
 }
 
+export interface RecommendationPage {
+  data: JobRecommendation[];
+  page: { total: number; offset: number; limit: number; nextOffset: number | null };
+}
+
+export const defaultPageSize = 40;
+export const maxPageSize = 100;
+const rankingCacheTtlMs = 60_000;
+// Render free has 512 MB RAM; each entry can hold thousands of ranked jobs.
+const rankingCacheMaxEntries = 25;
+
+interface RankedEntry {
+  expiresAt: number;
+  ranked: JobRecommendation[];
+}
+
 export class RecommendationService {
+  // Ranking is the expensive part (score every candidate). It depends only on
+  // the profile and the job set, so cache it briefly; per-user job state is
+  // applied on every request so save/hide takes effect immediately.
+  private readonly rankingCache = new Map<string, RankedEntry>();
+  private readonly inFlight = new Map<string, Promise<JobRecommendation[]>>();
+
   constructor(
     private readonly profileRepository: ProfileRepository,
     private readonly jobRepository: JobRepository,
     private readonly jobStateRepository: JobStateRepository
   ) {}
 
-  async listRecommendations(userId: string, profileId: string): Promise<JobRecommendation[]> {
+  async listRecommendations(
+    userId: string,
+    profileId: string,
+    options: { offset?: number; limit?: number } = {}
+  ): Promise<RecommendationPage> {
     const profile = await this.profileRepository.findById(userId, profileId);
     if (profile === null) {
       throw new HttpError(404, "Profile not found");
     }
 
-    const jobs =
-      profile.domain === "GENERAL"
-        ? await this.jobRepository.findAll()
-        : await this.jobRepository.findByDomain(profile.domain);
-    const stateByJobId = new Map(
-      (await this.jobStateRepository.findForProfile(userId, profileId)).map((jobState) => [jobState.jobId, jobState.state])
-    );
+    const limit = Math.min(Math.max(options.limit ?? defaultPageSize, 1), maxPageSize);
+    const offset = Math.max(options.offset ?? 0, 0);
 
-    const ranked = jobs
-      .map((job) => {
-        const recommendation: JobRecommendation = {
-          job,
-          ...buildRecommendation(job, profile)
-        };
+    const [ranked, states] = await Promise.all([
+      this.rankedFor(profile),
+      this.jobStateRepository.findForProfile(userId, profileId)
+    ]);
+    const stateByJobId = new Map(states.map((jobState) => [jobState.jobId, jobState.state]));
 
-        const state = stateByJobId.get(job.id);
-        if (state !== undefined) {
-          recommendation.state = state;
+    const visible: JobRecommendation[] = [];
+    for (const recommendation of ranked) {
+      const state = stateByJobId.get(recommendation.job.id);
+      if (state === "HIDDEN") continue;
+      visible.push(state === undefined ? recommendation : { ...recommendation, state });
+    }
+
+    const data = visible.slice(offset, offset + limit);
+    const nextOffset = offset + data.length < visible.length ? offset + data.length : null;
+    return { data, page: { total: visible.length, offset, limit, nextOffset } };
+  }
+
+  private rankedFor(profile: CareerProfile): Promise<JobRecommendation[]> {
+    const key = JSON.stringify(profile);
+    const now = Date.now();
+    const cached = this.rankingCache.get(key);
+    if (cached !== undefined && cached.expiresAt > now) {
+      return Promise.resolve(cached.ranked);
+    }
+
+    const pending = this.inFlight.get(key);
+    if (pending !== undefined) return pending;
+
+    const computation = this.computeRanking(profile)
+      .then((ranked) => {
+        if (this.rankingCache.size >= rankingCacheMaxEntries) {
+          const oldest = this.rankingCache.keys().next().value;
+          if (oldest !== undefined) this.rankingCache.delete(oldest);
         }
-
-        return recommendation;
+        this.rankingCache.set(key, { expiresAt: Date.now() + rankingCacheTtlMs, ranked });
+        return ranked;
       })
+      .finally(() => this.inFlight.delete(key));
+    this.inFlight.set(key, computation);
+    return computation;
+  }
+
+  private async computeRanking(profile: CareerProfile): Promise<JobRecommendation[]> {
+    const jobs = await this.jobRepository.findCandidatesForProfile(profile);
+    const ranked = jobs
+      .map((job): JobRecommendation => ({ job, ...buildRecommendation(job, profile) }))
       .filter((recommendation) => recommendation.eligibility !== "INELIGIBLE")
       .filter((recommendation) => isStrictProfileMatch(recommendation.job, profile))
-      .filter((recommendation) => recommendation.state !== "HIDDEN")
       .sort((left, right) => right.score - left.score)
       // The feed only previews descriptions; full text made responses multi-MB.
       .map((recommendation) => ({

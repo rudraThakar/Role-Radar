@@ -181,6 +181,29 @@ function countLocationMatches(preferredLocations: string[], jobLocations: string
   return matches;
 }
 
+export const anyCountry = "any";
+export const unknownCountry = "unknown";
+
+// Denormalised country keys stored on each job so the feed can filter by
+// work-authorization country in SQL. Always a superset of what
+// assessWorkAuthorization accepts; the domain check still decides exactly.
+export function jobCountries(job: Pick<CanonicalJob, "locations" | "workMode">): string[] {
+  const locations = job.locations.map((location) => location.trim()).filter((location) => location.length > 0);
+  if (locations.length === 0) return job.workMode === "REMOTE" ? [anyCountry] : [];
+
+  const keys = new Set<string>();
+  for (const location of locations) {
+    const country = detectCountry(location);
+    if (country !== undefined) keys.add(country);
+    else keys.add(isLocationNeutral(location) ? anyCountry : unknownCountry);
+  }
+  return [...keys];
+}
+
+export function homeCountryKeys(homeCountry: string): string[] {
+  return [normalizeCountry(homeCountry), anyCountry, unknownCountry];
+}
+
 type WorkAuthorization = "OK" | "OUTSIDE" | "UNSTATED";
 
 // A job is only shown when it positively belongs to the profile's country or

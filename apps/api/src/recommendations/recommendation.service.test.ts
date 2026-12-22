@@ -83,17 +83,19 @@ describe("recommendation service", () => {
       discoveredAt: new Date("2026-10-07T00:00:00.000Z")
     });
 
-    const recommendations = await service.listRecommendations(userId, profile.id);
+    const { data: recommendations } = await service.listRecommendations(userId, profile.id);
 
     assert.equal(recommendations.length, 1);
     assert.equal(recommendations[0]?.job.companyName, "NVIDIA");
     assert.equal(recommendations[0]?.eligibility, "ELIGIBLE");
 
     await jobStateRepository.setState(userId, profile.id, softwareJob.id, "SAVED");
-    const savedRecommendations = await service.listRecommendations(userId, profile.id);
+    const { data: savedRecommendations } = await service.listRecommendations(userId, profile.id);
     assert.equal(savedRecommendations[0]?.state, "SAVED");
 
     await jobStateRepository.setState(userId, profile.id, softwareJob.id, "HIDDEN");
-    assert.deepEqual(await service.listRecommendations(userId, profile.id), []);
+    const hidden = await service.listRecommendations(userId, profile.id);
+    assert.deepEqual(hidden.data, []);
+    assert.equal(hidden.page.total, 0);
   });
 });

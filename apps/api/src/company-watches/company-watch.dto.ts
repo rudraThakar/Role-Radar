@@ -63,9 +63,11 @@ function requiredString(value: unknown, fieldName: string): string {
 function requiredUrl(value: unknown, fieldName: string): string {
   const url = requiredString(value, fieldName);
   try {
-    new URL(url);
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("unsafe protocol");
+    if (parsed.username.length > 0 || parsed.password.length > 0) throw new Error("embedded credentials");
   } catch {
-    throw new HttpError(400, `${fieldName} must be a valid URL`);
+    throw new HttpError(400, `${fieldName} must be a valid HTTP or HTTPS URL without credentials`);
   }
 
   return url;

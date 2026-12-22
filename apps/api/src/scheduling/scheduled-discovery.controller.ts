@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import type { Request, Response } from "express";
 
+import {
+  QueuedDiscoveryRunHasNoFailuresError,
+  QueuedDiscoveryRunNotFoundError,
+  type QueuedDiscoveryDispatcher
+} from "../discovery/queued-discovery.service.js";
 import { HttpError } from "../shared/http-error.js";
 import type { ScheduledDiscoveryService } from "./scheduled-discovery.service.js";
 
@@ -21,7 +26,8 @@ export class ScheduledDiscoveryController {
 
   constructor(
     private readonly scheduledDiscoveryService: ScheduledDiscoveryService,
-    private readonly cronSecret: string | undefined
+    private readonly cronSecret: string | undefined,
+    private readonly queuedDiscoveryService?: QueuedDiscoveryDispatcher
   ) {}
 
   async start(request: Request, response: Response): Promise<void> {
@@ -49,6 +55,56 @@ export class ScheduledDiscoveryController {
       throw new HttpError(404, "Scheduled discovery run not found");
     }
     response.status(200).json({ data: toPublicRun(this.currentRun) });
+  }
+
+  async enqueue(request: Request, response: Response): Promise<void> {
+    this.requireCronSecret(request);
+    if (this.queuedDiscoveryService === undefined) {
+      throw new HttpError(503, "Queued discovery is not configured");
+    }
+
+    const run = await this.queuedDiscoveryService.dispatch();
+    response.status(202).json({ data: run });
+  }
+
+  async queuedStatus(request: Request, response: Response): Promise<void> {
+    this.requireCronSecret(request);
+    if (this.queuedDiscoveryService === undefined) {
+      throw new HttpError(503, "Queued discovery is not configured");
+    }
+    const runId = request.params.runId;
+    const run = runId === undefined ? null : await this.queuedDiscoveryService.status(runId);
+    if (run === null) throw new HttpError(404, "Queued discovery run not found");
+    response.status(200).json({ data: run });
+  }
+
+  async retryFailed(request: Request, response: Response): Promise<void> {
+    this.requireCronSecret(request);
+    if (this.queuedDiscoveryService === undefined) {
+      throw new HttpError(503, "Queued discovery is not configured");
+    }
+    const runId = request.params.runId;
+    if (runId === undefined) throw new HttpError(404, "Queued discovery run not found");
+    try {
+      const run = await this.queuedDiscoveryService.retryFailed(runId);
+      response.status(202).json({ data: run });
+    } catch (error) {
+      if (error instanceof QueuedDiscoveryRunNotFoundError) {
+        throw new HttpError(404, error.message);
+      }
+      if (error instanceof QueuedDiscoveryRunHasNoFailuresError) {
+        throw new HttpError(409, error.message);
+      }
+      throw error;
+    }
+  }
+
+  async queueMetrics(request: Request, response: Response): Promise<void> {
+    this.requireCronSecret(request);
+    if (this.queuedDiscoveryService === undefined) {
+      throw new HttpError(503, "Queued discovery is not configured");
+    }
+    response.status(200).json({ data: await this.queuedDiscoveryService.metrics() });
   }
 
   private async execute(run: ScheduledRun): Promise<void> {

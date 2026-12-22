@@ -7,6 +7,8 @@ import {
   canonicalizeJobUrl,
   classifyJobDomain,
   evaluateEligibility,
+  homeCountryKeys,
+  jobCountries,
   roleTitleMatchScore,
   suggestProfileTargetsFromText,
   suggestSkillsFromText
@@ -346,5 +348,28 @@ describe("work authorization strictness", () => {
     assert.notEqual(eligibilityFor(["Remote - India"], "REMOTE"), "INELIGIBLE");
     assert.notEqual(eligibilityFor(["Remote"], "REMOTE"), "INELIGIBLE");
     assert.notEqual(eligibilityFor([], "REMOTE"), "INELIGIBLE");
+  });
+});
+
+describe("jobCountries", () => {
+  it("is a superset of what home-country eligibility accepts", () => {
+    const cases: Array<[string[], "REMOTE" | "ONSITE"]> = [
+      [["Bengaluru, India"], "ONSITE"],
+      [["Remote - India"], "REMOTE"],
+      [["Remote"], "REMOTE"],
+      [[], "REMOTE"],
+      [["Pune", "Austin, TX"], "HYBRID" as never]
+    ];
+    const keys = homeCountryKeys("India");
+    for (const [locations, workMode] of cases) {
+      const job = { locations, workMode };
+      assert.ok(jobCountries(job).some((key) => keys.includes(key)), `${locations.join("|")} must pass prefilter`);
+    }
+  });
+
+  it("excludes foreign and unstated onsite jobs", () => {
+    const keys = homeCountryKeys("India");
+    assert.ok(!jobCountries({ locations: ["Austin, TX"], workMode: "ONSITE" }).some((key) => keys.includes(key)));
+    assert.deepEqual(jobCountries({ locations: [], workMode: "ONSITE" }), []);
   });
 });

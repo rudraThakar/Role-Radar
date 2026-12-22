@@ -41,7 +41,7 @@ For the main project, RoleRadar will use:
 - `packages/domain`: pure business rules
 - `packages/contracts`: shared API/event types
 - PostgreSQL as the source of truth
-- One background worker inside the backend or as a simple worker app when needed
+- Redis-backed BullMQ jobs with a separately runnable source-scan worker
 
 We will not start with Kafka, OpenSearch, Kubernetes, or many microservices. Those are useful learning topics later, but they are not needed for the first strong version of this project.
 
@@ -54,8 +54,8 @@ Node.js + Express API
      |
 PostgreSQL
      |
-Simple background job runner
-for polling jobs and calculating matches
+Redis/BullMQ queue + source-scan worker
+for bounded, retryable ingestion
 ```
 
 This is still industry-level because it keeps strong boundaries:
@@ -74,13 +74,17 @@ The first four milestones are implemented as a working vertical slice:
 - Multiple career profiles with separate preferences and resumes
 - PDF resume storage in Supabase Storage, extraction, suggestions, and resume replacement/history
 - Greenhouse, Lever, Ashby, Workday, and generic official-career-page adapters
-- Daily profile-specific discovery plus user-provided company watches and CSV import
+- Daily source-first discovery into a shared job catalog, plus user-provided company watches and CSV import
+- Database-backed source catalog and per-source run health metrics
 - Deterministic classification, experience/location eligibility, role matching, and explainable scoring
 - URL and company/title/location deduplication with conservative stale-job expiry
 - Recommendation feeds with filters and saved, hidden, viewed, and applied states
 - Protected GitHub Actions scheduling
+- Durable BullMQ source-scan runs with retries, idempotency, rate limits, and queue metrics
+- HttpOnly refresh cookies with CSRF protection, CSP/security headers, and auth rate limiting
+- SSRF-safe external fetching with DNS pinning, redirect revalidation, and bounded response bodies
 
-The repository is prepared for production operation through the checked-in Vercel and Render configurations, strict runtime validation, database readiness checks, bounded-concurrency discovery, CI migration verification, and a post-deployment smoke-test runbook. After deployment, the next engineering work is broader source coverage and observability as traffic warrants.
+The repository is prepared for production operation through the checked-in Vercel and Render configurations, strict runtime validation, database readiness checks, bounded-concurrency discovery, CI migration verification, and a post-deployment smoke-test runbook. Source coverage can now be expanded through the persisted catalog without changing profile-matching behavior.
 
 ## Proposed Milestones
 
@@ -132,17 +136,16 @@ Build:
 - Save, hide, mark applied
 - Open original listing
 
-### Milestone 5: Production-Style Processing, Optional Later
+### Milestone 5: Production-Style Processing
 
 Learn: event-driven systems, idempotency, queues, retries.
 
-Build only after the simple MVP works:
+Implemented for the source-ingestion path:
 
-- Kafka event contracts
-- Transactional outbox
-- Worker split
 - Redis/BullMQ scheduled jobs
 - Retry and dead-letter handling
+
+Kafka and a transactional outbox remain intentionally out of scope for this personal-project deployment.
 
 ### Milestone 6: Search and Observability, Optional Later
 
@@ -235,11 +238,12 @@ For example, an India-focused fresher profile will not see USA jobs by default. 
 
 ## Discovery And Job Lifecycle
 
-Every daily run searches all configured ATS boards for every owned profile. Source-level domain tags are hints only; each actual opening is classified and checked against the profile before storage.
+Every daily run scans each active ATS board once and stores normalized postings in a shared catalog. Recommendation reads then classify and filter that pool independently for each profile. A software profile therefore sees software-role matches, while a hardware, mechanical, civil, data, embedded, or research profile sees its own matches from the same stored pool.
 
-Source calls use timeouts, bounded exponential retries, and a four-source concurrency ceiling. Workday listing records are enriched from their detail endpoints where available. Tracking parameters are removed from URLs, and duplicates are merged using canonical URL followed by normalized company, title, and location. Existing jobs keep their original discovery time when refreshed. Jobs that have not been refreshed for 30 days are hidden as expired instead of being deleted.
+Source calls use timeouts and bounded exponential retries. External targets are restricted to public HTTP(S) addresses, DNS results are pinned to the connection, and every redirect is revalidated to prevent SSRF. ATS JSON responses are limited to 8 MB, generic pages to 2 MB, and detail pages to 400 KB so one source cannot exhaust a small worker's memory. Greenhouse uses its lean listing response rather than downloading every full job description. Workday pagination is bounded at the newest 200 listings per board and listing records are enriched from detail endpoints where available. Scheduled scans retain metrics rather than every full job description in memory. Oversized sources fail independently and remain visible in source-run metrics and Render logs. Tracking parameters are removed from URLs, and duplicates are merged using canonical URL followed by normalized company, title, and location. Each source run records fetched, normalized, created, updated, failed, and error metrics. Existing jobs keep their original discovery time when refreshed. Jobs that have not been refreshed for 30 days are hidden as expired instead of being deleted.
 
 See [docs/scheduled-discovery.md](docs/scheduled-discovery.md) for the one-time deployment and GitHub secret configuration needed to make daily discovery operational.
+See [docs/job-sources.md](docs/job-sources.md) for connector coverage, source limitations, and the policy for adding new job platforms.
 
 ## Resume Metadata
 
@@ -260,3 +264,11 @@ SUPABASE_URL="https://your-project-ref.supabase.co"
 SUPABASE_SECRET_KEY="sb_secret_your-backend-only-secret-key"
 SUPABASE_RESUME_BUCKET="resumes"
 ```
+
+## Deployment checklist (Vercel + Render)
+
+- Vercel: set `VITE_API_BASE_URL` to the Render URL (no trailing slash), then redeploy. Vite inlines it at build time.
+- Render: set `CORS_ORIGIN` to the exact Vercel origin, e.g. `https://your-app.vercel.app` (comma-separate extra origins).
+- Render free instances sleep when idle; the web app retries reads and pings `/health` on load to wake the API.
+- Job scans run in the background (`POST /profiles/:id/discovery/runs`, poll `GET .../runs/:runId`).
+- After changing classification rules, run `npm --workspace @roleradar/api run reclassify` (the Render build does this).

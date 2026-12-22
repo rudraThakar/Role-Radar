@@ -1,7 +1,7 @@
 import type { RequestHandler } from "express";
 
 const allowedMethods = "GET,POST,PATCH,DELETE,OPTIONS";
-const allowedHeaders = "Content-Type,Authorization";
+const allowedHeaders = "Content-Type,Authorization,X-CSRF-Token";
 
 export function createCorsMiddleware(rawAllowedOrigins: string | undefined): RequestHandler {
   const allowedOrigins = parseAllowedOrigins(rawAllowedOrigins);
@@ -12,6 +12,7 @@ export function createCorsMiddleware(rawAllowedOrigins: string | undefined): Req
 
     if (allowedOrigin !== undefined) {
       response.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+      response.setHeader("Access-Control-Allow-Credentials", "true");
       response.setHeader("Vary", "Origin");
       response.setHeader("Access-Control-Allow-Methods", allowedMethods);
       response.setHeader("Access-Control-Allow-Headers", allowedHeaders);
