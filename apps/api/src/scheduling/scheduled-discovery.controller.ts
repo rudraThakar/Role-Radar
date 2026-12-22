@@ -10,14 +10,18 @@ import {
 import { HttpError } from "../shared/http-error.js";
 import type { ScheduledDiscoveryService } from "./scheduled-discovery.service.js";
 
+// A tick must finish well inside the host's idle window and memory budget.
+const tickBudgetMs = 4 * 60 * 1000;
+
 type RunStatus = "RUNNING" | "COMPLETED" | "FAILED";
 
 interface ScheduledRun {
   id: string;
+  mode: "FULL" | "TICK";
   status: RunStatus;
   startedAt: Date;
   completedAt?: Date;
-  summary?: Awaited<ReturnType<ScheduledDiscoveryService["run"]>>;
+  summary?: Awaited<ReturnType<ScheduledDiscoveryService["run"]>> | Awaited<ReturnType<ScheduledDiscoveryService["runFreshnessTick"]>>;
   error?: string;
 }
 
@@ -40,9 +44,25 @@ export class ScheduledDiscoveryController {
 
     const run: ScheduledRun = {
       id: randomUUID(),
+      mode: "FULL",
       status: "RUNNING",
       startedAt: new Date()
     };
+    this.currentRun = run;
+    void this.execute(run);
+    response.status(202).json({ data: toPublicRun(run) });
+  }
+
+  /** Starts a time-budgeted slice of discovery; returns immediately. */
+  async startTick(request: Request, response: Response): Promise<void> {
+    this.requireCronSecret(request);
+
+    if (this.currentRun?.status === "RUNNING") {
+      response.status(202).json({ data: toPublicRun(this.currentRun) });
+      return;
+    }
+
+    const run: ScheduledRun = { id: randomUUID(), mode: "TICK", status: "RUNNING", startedAt: new Date() };
     this.currentRun = run;
     void this.execute(run);
     response.status(202).json({ data: toPublicRun(run) });
@@ -109,11 +129,16 @@ export class ScheduledDiscoveryController {
 
   private async execute(run: ScheduledRun): Promise<void> {
     try {
-      run.summary = await this.scheduledDiscoveryService.run();
+      run.summary =
+        run.mode === "TICK"
+          ? await this.scheduledDiscoveryService.runFreshnessTick(tickBudgetMs)
+          : await this.scheduledDiscoveryService.run();
+      console.info(`[scheduler] mode=${run.mode} status=completed summary=${JSON.stringify(run.summary)}`);
       run.status = "COMPLETED";
     } catch (error) {
       run.status = "FAILED";
       run.error = error instanceof Error ? error.message : "Unknown scheduled discovery error";
+      console.error(`[scheduler] mode=${run.mode} status=failed error=${run.error}`);
     } finally {
       run.completedAt = new Date();
     }
@@ -129,6 +154,7 @@ export class ScheduledDiscoveryController {
 function toPublicRun(run: ScheduledRun) {
   return {
     runId: run.id,
+    mode: run.mode,
     status: run.status,
     startedAt: run.startedAt,
     ...(run.completedAt === undefined ? {} : { completedAt: run.completedAt }),

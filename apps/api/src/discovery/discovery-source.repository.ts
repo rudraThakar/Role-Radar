@@ -14,15 +14,23 @@ export interface DiscoveryRunMetrics {
   error?: string;
 }
 
+export interface DiscoverySourceWithState extends DiscoverySource {
+  /** When the source was last scanned, or null if never. */
+  lastCheckedAt: Date | null;
+}
+
 export interface DiscoverySourceRepository {
   ensureSources(sources: DiscoverySource[]): Promise<void>;
   findActive(): Promise<DiscoverySource[]>;
+  /** Active sources with their last scan time, least recently scanned first. */
+  findActiveWithState(): Promise<DiscoverySourceWithState[]>;
   findActiveById(sourceId: string): Promise<DiscoverySource | null>;
   recordRun(sourceId: string, startedAt: Date, completedAt: Date, metrics: DiscoveryRunMetrics): Promise<void>;
 }
 
 export class InMemoryDiscoverySourceRepository implements DiscoverySourceRepository {
   private readonly sources = new Map<string, DiscoverySource>();
+  private readonly lastChecked = new Map<string, Date>();
   readonly runs: Array<DiscoveryRunMetrics & { sourceId: string; startedAt: Date; completedAt: Date }> = [];
 
   constructor(sources: DiscoverySource[] = []) {
@@ -39,6 +47,12 @@ export class InMemoryDiscoverySourceRepository implements DiscoverySourceReposit
     return [...this.sources.values()];
   }
 
+  async findActiveWithState(): Promise<DiscoverySourceWithState[]> {
+    return [...this.sources.values()]
+      .map((source) => ({ ...source, lastCheckedAt: this.lastChecked.get(source.id) ?? null }))
+      .sort((left, right) => (left.lastCheckedAt?.getTime() ?? 0) - (right.lastCheckedAt?.getTime() ?? 0));
+  }
+
   async findActiveById(sourceId: string): Promise<DiscoverySource | null> {
     return this.sources.get(sourceId) ?? null;
   }
@@ -50,6 +64,7 @@ export class InMemoryDiscoverySourceRepository implements DiscoverySourceReposit
     metrics: DiscoveryRunMetrics
   ): Promise<void> {
     this.runs.push({ sourceId, startedAt, completedAt, ...metrics });
+    this.lastChecked.set(sourceId, completedAt);
   }
 }
 
@@ -98,6 +113,26 @@ export class PrismaDiscoverySourceRepository implements DiscoverySourceRepositor
       domains: source.domains as ProfileDomain[],
       locations: source.locations,
       roleKeywords: source.roleKeywords,
+      ...(source.stage === null ? {} : { stage: source.stage as CompanyStage })
+    }));
+  }
+
+  async findActiveWithState(): Promise<DiscoverySourceWithState[]> {
+    const sources = await this.prisma.$queryRaw<Array<DiscoverySourceRow & { lastCheckedAt: Date | null }>>`
+      SELECT "id", "companyName", "careersUrl", "provider", "domains", "locations", "roleKeywords", "stage", "lastCheckedAt"
+      FROM "JobDiscoverySource"
+      WHERE "isActive" = true
+      ORDER BY "lastCheckedAt" ASC NULLS FIRST, "id" ASC
+    `;
+    return sources.map((source) => ({
+      id: source.id,
+      companyName: source.companyName,
+      careersUrl: source.careersUrl,
+      provider: source.provider as DiscoveryProvider,
+      domains: source.domains as ProfileDomain[],
+      locations: source.locations,
+      roleKeywords: source.roleKeywords,
+      lastCheckedAt: source.lastCheckedAt,
       ...(source.stage === null ? {} : { stage: source.stage as CompanyStage })
     }));
   }

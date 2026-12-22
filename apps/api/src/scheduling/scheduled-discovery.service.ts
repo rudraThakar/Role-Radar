@@ -1,3 +1,5 @@
+import type { CanonicalJob } from "@roleradar/domain";
+
 import type { NotificationRepository } from "../notifications/notification.repository.js";
 import type { ProfileRepository } from "../profiles/profile.repository.js";
 import type { ProfileDiscoveryService } from "../discovery/profile-discovery.service.js";
@@ -14,6 +16,10 @@ export interface ScheduledDiscoverySummary {
   failed: number;
   expired: number;
   notificationsCreated: number;
+}
+
+export interface FreshnessTickSummary extends ScheduledDiscoverySummary {
+  sourcesScanned: number;
 }
 
 export class ScheduledDiscoveryService {
@@ -42,9 +48,55 @@ export class ScheduledDiscoveryService {
     summary.updated = globalDiscovery.updated;
     summary.failed = globalDiscovery.failed;
 
+    await this.checkProfiles(summary, newJobs, now);
+
+    summary.expired = await this.jobRepository.expireStale(new Date(now.getTime() - staleJobWindowMs), now);
+
+    return summary;
+  }
+
+  /**
+   * One small slice of discovery: scans only overdue sources within a time
+   * budget, then alerts profiles about jobs found in this slice. Meant to run
+   * every few minutes so new postings reach users within the hour.
+   */
+  async runFreshnessTick(budgetMs: number, now = new Date()): Promise<FreshnessTickSummary> {
+    const summary: FreshnessTickSummary = {
+      profilesChecked: 0,
+      created: 0,
+      updated: 0,
+      failed: 0,
+      expired: 0,
+      notificationsCreated: 0,
+      sourcesScanned: 0
+    };
+
+    const tickStartedAt = new Date(now.getTime());
+    const discovery = await this.profileDiscoveryService.discoverDueSources({ budgetMs, now });
+    summary.sourcesScanned = discovery.checked;
+    summary.created = discovery.created;
+    summary.updated = discovery.updated;
+    summary.failed = discovery.failed;
+
+    if (discovery.created > 0) {
+      const newJobs = await this.jobRepository.findDiscoveredSince(tickStartedAt);
+      await this.checkProfiles(summary, newJobs, now, false);
+    }
+    summary.expired = await this.jobRepository.expireStale(new Date(now.getTime() - staleJobWindowMs), now);
+    return summary;
+  }
+
+  private async checkProfiles(
+    summary: ScheduledDiscoverySummary,
+    newJobs: CanonicalJob[],
+    now: Date,
+    includeWatches = true
+  ): Promise<void> {
     for (const { userId, profile } of await this.profileRepository.findAllOwned()) {
       summary.profilesChecked += 1;
-      const watchSummary = await this.watchCheckerService.checkDueProfileWatches(userId, profile.id, now);
+      const watchSummary = includeWatches
+        ? await this.watchCheckerService.checkDueProfileWatches(userId, profile.id, now)
+        : { created: 0, updated: 0, failed: 0 };
       // New jobs from the shared catalog count too, not only the user's own watches.
       const catalogMatches = newJobs.filter((job) => matchesProfile(job, profile)).length;
       const newProfileMatches = Math.max(watchSummary.created, catalogMatches);
@@ -63,9 +115,5 @@ export class ScheduledDiscoveryService {
         summary.notificationsCreated += 1;
       }
     }
-
-    summary.expired = await this.jobRepository.expireStale(new Date(now.getTime() - staleJobWindowMs), now);
-
-    return summary;
   }
 }

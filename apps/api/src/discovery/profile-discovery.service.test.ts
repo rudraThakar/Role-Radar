@@ -265,4 +265,61 @@ describe("profile discovery service", () => {
       assert.equal((await jobRepository.findAll()).length, 3);
     });
   });
+
+  describe("due-source slices", () => {
+    const hour = 60 * 60 * 1000;
+    const now = new Date("2026-12-23T12:00:00Z");
+    const make = (id: string, provider: DiscoverySource["provider"] = "GREENHOUSE"): DiscoverySource => ({
+      ...source,
+      id,
+      provider,
+      careersUrl: `https://boards.greenhouse.io/${id}`
+    });
+
+    async function scannedIds(
+      sources: DiscoverySource[],
+      checkedAgoMs: Record<string, number>,
+      budgetMs: number
+    ): Promise<string[]> {
+      const sourceRepository = new InMemoryDiscoverySourceRepository(sources);
+      for (const [id, ago] of Object.entries(checkedAgoMs)) {
+        await sourceRepository.recordRun(id, now, new Date(now.getTime() - ago), {
+          fetched: 0, normalized: 0, created: 0, updated: 0, failed: 0
+        });
+      }
+      const seen: string[] = [];
+      const service = new ProfileDiscoveryService(
+        new InMemoryProfileRepository(),
+        new InMemoryJobRepository(),
+        { async fetchJobs(watch) { seen.push(watch.id); return []; } },
+        sourceRepository,
+        []
+      );
+      await service.discoverDueSources({ budgetMs, now });
+      return seen;
+    }
+
+    it("scans only overdue sources, never-scanned and stalest first", async () => {
+      const seen = await scannedIds(
+        [make("fresh"), make("stale"), make("never")],
+        { fresh: 30 * 60 * 1000, stale: 5 * hour },
+        60_000
+      );
+      assert.deepEqual(seen, ["never", "stale"]);
+    });
+
+    it("re-scans quota-limited providers less often", async () => {
+      const seen = await scannedIds(
+        [make("adzuna-q", "ADZUNA"), make("adzuna-old", "ADZUNA")],
+        { "adzuna-q": 3 * hour, "adzuna-old": 9 * hour },
+        60_000
+      );
+      assert.deepEqual(seen, ["adzuna-old"]);
+    });
+
+    it("starts no new batch once the time budget is spent", async () => {
+      const seen = await scannedIds([make("a"), make("b")], {}, 0);
+      assert.deepEqual(seen, []);
+    });
+  });
 });

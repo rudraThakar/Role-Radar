@@ -64,3 +64,20 @@ To add a niche, extend `jobNiches` and `nicheTerms` in `niches.ts`, add the opti
 ## Aggregator (Adzuna)
 
 When `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` are set, the catalog gains ~24 search-query sources for India (`apps/api/src/discovery/aggregator-sources.ts`), one per role family. Each fetches up to 200 jobs from the last 30 days, links to Adzuna's `redirect_url`, and is never used to expire jobs (a search query is a partial view). When the same job also appears on a company's own board, the board URL wins. Adzuna terms require the "Jobs by Adzuna" attribution, shown on the public board.
+
+## Keeping jobs fresh
+
+`.github/workflows/freshness-tick.yml` calls `POST /api/v1/internal/schedules/discovery/tick` every 30 minutes
+(header `x-cron-secret`). Each tick:
+
+- scans only sources that are overdue (2 h for ATS boards, 8 h for Adzuna, Workday and HTML sources), the
+  most overdue first, and stops starting new sources after about 4 minutes;
+- alerts every profile that matches a job found in that slice;
+- expires jobs removed from the boards it scanned, and jobs not seen for 30 days.
+
+The whole catalog is therefore refreshed every couple of hours, and new postings reach matching profiles within
+about an hour. The tick returns immediately (`202`) and works in the background. If the daily full scan
+(`scheduled-discovery.yml`) is running, the tick reports that run instead of starting a second one.
+The request also wakes the free Render instance. To change the cadence, edit the cron line; at 30 minutes the
+workflow uses roughly 1,500 Actions minutes a month, which fits a private repo's free 2,000. Public repos are unlimited.
+

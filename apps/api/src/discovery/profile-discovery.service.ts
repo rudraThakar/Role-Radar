@@ -67,6 +67,22 @@ const sourceConcurrency = 2;
 // partially parsed, so absence from them proves nothing about a posting.
 const snapshotUnreliableProviders = new Set(["WORKDAY", "HTML", "ADZUNA"]);
 
+// Quota-limited or heavy providers are re-scanned less often than plain ATS
+// JSON boards when discovery runs in small, frequent slices.
+const slowProviderRescanMs = 8 * 60 * 60 * 1000;
+const defaultRescanMs = 2 * 60 * 60 * 1000;
+
+export interface DueDiscoveryOptions {
+  /** Stop starting new batches once this much wall-clock time has passed. */
+  budgetMs: number;
+  now?: Date;
+  rescanMs?: number;
+}
+
+export function rescanIntervalMs(provider: string, defaultMs = defaultRescanMs): number {
+  return snapshotUnreliableProviders.has(provider) ? Math.max(defaultMs, slowProviderRescanMs) : defaultMs;
+}
+
 export class ProfileDiscoveryService {
   constructor(
     private readonly profileRepository: ProfileRepository,
@@ -134,6 +150,37 @@ export class ProfileDiscoveryService {
       }
     }
 
+    return summary;
+  }
+
+  /**
+   * Scans only sources that are overdue, most overdue first, and stops starting
+   * new work when the time budget is spent. Running this often keeps the whole
+   * catalog fresh without one long scan that a sleeping free-tier host can't finish.
+   */
+  async discoverDueSources(options: DueDiscoveryOptions): Promise<GlobalDiscoverySummary> {
+    const now = options.now ?? new Date();
+    const deadline = Date.now() + options.budgetMs;
+    await this.sourceRepository.ensureSources(this.bootstrapSources);
+    const due = (await this.sourceRepository.findActiveWithState()).filter(
+      (source) =>
+        source.lastCheckedAt === null ||
+        now.getTime() - source.lastCheckedAt.getTime() >= rescanIntervalMs(source.provider, options.rescanMs)
+    );
+    const summary: GlobalDiscoverySummary = { checked: 0, created: 0, updated: 0, failed: 0, jobs: [], sources: [] };
+
+    for (let offset = 0; offset < due.length && Date.now() < deadline; offset += sourceConcurrency) {
+      const outcomes = await Promise.all(
+        due.slice(offset, offset + sourceConcurrency).map((source) => this.discoverSource(source))
+      );
+      for (const outcome of outcomes) {
+        summary.checked += 1;
+        summary.created += outcome.result.created;
+        summary.updated += outcome.result.updated;
+        summary.failed += outcome.result.failed ? 1 : 0;
+        summary.sources.push(outcome.result);
+      }
+    }
     return summary;
   }
 

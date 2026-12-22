@@ -1,0 +1,39 @@
+name: Freshness tick
+
+# Every 30 minutes, ask the API to scan the sources that are most overdue
+# (time-boxed to about 4 minutes), alert matching profiles and expire removed
+# jobs. The request also wakes the free-tier host, so users rarely hit a cold
+# start. The job only fires the request and exits: it does not wait for the scan,
+# which keeps billed Actions minutes low. Scheduled runs can be delayed by GitHub.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: freshness-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger freshness tick
+        env:
+          API_BASE_URL: ${{ secrets.ROLERADAR_API_BASE_URL }}
+          CRON_SECRET: ${{ secrets.ROLERADAR_CRON_SECRET }}
+        run: |
+          test -n "$API_BASE_URL"
+          test -n "$CRON_SECRET"
+          # A sleeping Render instance needs up to a minute to boot, so retry.
+          response=$(curl --fail-with-body --silent --show-error \
+            --connect-timeout 30 \
+            --max-time 90 \
+            --retry 6 \
+            --retry-delay 15 \
+            --retry-all-errors \
+            --request POST \
+            --header "x-cron-secret: $CRON_SECRET" \
+            "$API_BASE_URL/api/v1/internal/schedules/discovery/tick")
+          printf '%s\n' "$response" | jq .

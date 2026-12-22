@@ -202,4 +202,89 @@ describe("catalog match alerts", () => {
     assert.equal(notifications[0]?.profileId, software.id);
     assert.equal((await notificationRepository.listForUser("user_2")).length, 0);
   });
+
+  describe("freshness tick", () => {
+    async function setup(created: number) {
+      const profileRepository = new InMemoryProfileRepository();
+      const notificationRepository = new InMemoryNotificationRepository();
+      await profileRepository.create("user_1", {
+        name: "Backend SDE",
+        domain: "SOFTWARE",
+        experienceMonths: 0,
+        preferredRoles: ["Backend Engineer"],
+        preferredLocations: ["Bengaluru"],
+        preferredWorkModes: ["HYBRID"],
+        targetCompanies: [],
+        excludedCompanies: [],
+        includedKeywords: [],
+        excludedKeywords: [],
+        skills: ["Node.js"],
+        seeksEmploymentTypes: ["FULL_TIME"]
+      });
+      const calls = { watches: 0, budget: 0, findSince: 0 };
+      const matchingJob = {
+        id: "job_1",
+        companyName: "Example",
+        title: "Backend Engineer",
+        normalizedTitle: "backend engineer",
+        description: "Entry level Node.js backend engineer role in Bengaluru.",
+        employmentType: "FULL_TIME",
+        seniority: "ENTRY_LEVEL",
+        domains: ["SOFTWARE"],
+        skills: ["Node.js"],
+        locations: ["Bengaluru"],
+        workMode: "HYBRID",
+        sourceUrl: "https://example.com/jobs/1",
+        applyUrl: "https://example.com/jobs/1",
+        discoveredAt: new Date(),
+        evidence: []
+      };
+      const service = new ScheduledDiscoveryService(
+        profileRepository,
+        {
+          async checkDueProfileWatches() {
+            calls.watches += 1;
+            return { checked: 0, skipped: 0, created: 0, updated: 0, failed: 0, jobs: [] };
+          }
+        } as unknown as WatchCheckerService,
+        {
+          async discoverDueSources(options: { budgetMs: number }) {
+            calls.budget = options.budgetMs;
+            return { checked: 3, created, updated: 1, failed: 0, jobs: [], sources: [] };
+          }
+        } as unknown as ProfileDiscoveryService,
+        notificationRepository,
+        {
+          async findDiscoveredSince() {
+            calls.findSince += 1;
+            return [matchingJob];
+          },
+          async expireStale() {
+            return 0;
+          }
+        } as unknown as InMemoryJobRepository
+      );
+      return { service, notificationRepository, calls };
+    }
+
+    it("alerts matching profiles about jobs found in the slice, without re-checking watches", async () => {
+      const { service, notificationRepository, calls } = await setup(1);
+      const summary = await service.runFreshnessTick(120_000);
+
+      assert.equal(calls.budget, 120_000);
+      assert.equal(calls.watches, 0);
+      assert.equal(summary.sourcesScanned, 3);
+      assert.equal(summary.notificationsCreated, 1);
+      assert.equal((await notificationRepository.listForUser("user_1"))[0]?.jobCount, 1);
+    });
+
+    it("does no profile work when the slice found nothing new", async () => {
+      const { service, calls } = await setup(0);
+      const summary = await service.runFreshnessTick(120_000);
+
+      assert.equal(calls.findSince, 0);
+      assert.equal(summary.profilesChecked, 0);
+      assert.equal(summary.notificationsCreated, 0);
+    });
+  });
 });
