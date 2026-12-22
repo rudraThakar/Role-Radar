@@ -132,6 +132,20 @@ export class ProfileDiscoveryService {
     return summary;
   }
 
+  async discoverSourceById(sourceId: string): Promise<ProfileDiscoverySourceResult> {
+    const source = await this.sourceRepository.findActiveById(sourceId);
+    if (source === null) {
+      throw new Error(`Active discovery source not found: ${sourceId}`);
+    }
+
+    const outcome = await this.discoverSource(source);
+    if (outcome.result.failed) {
+      throw new Error(outcome.result.error ?? `Discovery source failed: ${sourceId}`);
+    }
+
+    return outcome.result;
+  }
+
   private async discoverSource(source: DiscoverySource, profile?: CareerProfile): Promise<SourceDiscoveryOutcome> {
     const startedAt = new Date();
     console.info(`[discovery] source=${source.id} provider=${source.provider} status=started`);

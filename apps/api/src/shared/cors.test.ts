@@ -40,5 +40,6 @@ test("CORS preflight allows configured frontend origins", async () => {
   assert.equal(didCallNext, false);
   assert.equal(headers.get("access-control-allow-origin"), "https://roleradar.example.com");
   assert.equal(headers.get("access-control-allow-methods"), "GET,POST,PATCH,DELETE,OPTIONS");
-  assert.equal(headers.get("access-control-allow-headers"), "Content-Type,Authorization");
+  assert.equal(headers.get("access-control-allow-headers"), "Content-Type,Authorization,X-CSRF-Token");
+  assert.equal(headers.get("access-control-allow-credentials"), "true");
 });

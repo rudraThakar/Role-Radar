@@ -115,6 +115,7 @@ model Job {
   maximumExperienceMonths Int?
   eligibleGraduationYears Int[]
   locations               String[]
+  countries               String[]
   workMode                WorkMode
   salaryMin               Int?
   salaryMax               Int?
@@ -134,6 +135,12 @@ model Job {
   @@index([employmentType])
   @@index([seniority])
   @@index([workMode])
+  @@index([domains], type: Gin, map: "Job_domains_gin_idx")
+  @@index([locations], type: Gin, map: "Job_locations_gin_idx")
+  @@index([countries], type: Gin, map: "Job_countries_gin_idx")
+  @@index([expiresAt])
+  @@index([minimumExperienceMonths])
+  @@index([normalizedTitle, companyName])
 }
 
 model JobDiscoverySource {
@@ -177,6 +184,32 @@ model JobDiscoveryRun {
 
   @@index([sourceId, startedAt])
   @@index([status, startedAt])
+}
+
+model QueuedDiscoveryRun {
+  id           String                     @id
+  status       String
+  sourcesTotal Int
+  error        String?
+  createdAt    DateTime                   @default(now())
+  completedAt  DateTime?
+  sources      QueuedDiscoverySourceRun[]
+
+  @@index([status, createdAt])
+}
+
+model QueuedDiscoverySourceRun {
+  runId      String
+  sourceId   String
+  status     String
+  attempts   Int                @default(0)
+  lastError  String?
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  run        QueuedDiscoveryRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@id([runId, sourceId])
+  @@index([status, updatedAt])
 }
 
 model CareerProfile {

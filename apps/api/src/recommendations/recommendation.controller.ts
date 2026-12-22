@@ -10,8 +10,13 @@ export class RecommendationController {
   async listRecommendations(request: Request, response: Response): Promise<void> {
     const user = requireAuthUser(request);
     const profileId = requiredProfileId(request);
-    const recommendations = await this.recommendationService.listRecommendations(user.id, profileId);
-    response.status(200).json({ data: recommendations });
+    const offset = queryInt(request.query.offset);
+    const limit = queryInt(request.query.limit);
+    const result = await this.recommendationService.listRecommendations(user.id, profileId, {
+      ...(offset === undefined ? {} : { offset }),
+      ...(limit === undefined ? {} : { limit })
+    });
+    response.status(200).json(result);
   }
 }
 
@@ -24,3 +29,9 @@ function requiredProfileId(request: Request): string {
   return profileId;
 }
 
+
+function queryInt(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}

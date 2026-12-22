@@ -1,5 +1,6 @@
 import type { CompanyWatch } from "../company-watches/company-watch.types.js";
 import type { RawJobPostingInput } from "../ingestion/ingestion.dto.js";
+import { createSafeExternalFetch } from "../shared/safe-external-fetch.js";
 
 export interface CareerPageFetcher {
   fetchJobs(watch: CompanyWatch): Promise<RawJobPostingInput[]>;
@@ -10,6 +11,7 @@ const defaultFetchTimeoutMs = 12_000;
 const defaultFetchAttempts = 3;
 const initialRetryDelayMs = 200;
 const maximumJsonResponseBytes = 8 * 1024 * 1024;
+const maximumHtmlResponseBytes = 2 * 1024 * 1024;
 const largeJsonResponseBytes = 32 * 1024 * 1024;
 const workdayPageSize = 20;
 // Listings are cheap (titles only). Page deep, then fetch full descriptions
@@ -31,8 +33,9 @@ interface CareerPlatformAdapter {
 export class PlatformCareerPageFetcher implements CareerPageFetcher {
   private readonly adapters: CareerPlatformAdapter[];
 
-  constructor(fetcher: FetchLike = fetch, timeoutMs = defaultFetchTimeoutMs) {
-    const resilientFetcher = withRetry(withTimeout(fetcher, timeoutMs), defaultFetchAttempts, initialRetryDelayMs);
+  constructor(fetcher?: FetchLike, timeoutMs = defaultFetchTimeoutMs) {
+    const externalFetcher = fetcher ?? createSafeExternalFetch();
+    const resilientFetcher = withRetry(withTimeout(externalFetcher, timeoutMs), defaultFetchAttempts, initialRetryDelayMs);
     const genericFetcher = new GenericCareerPageFetcher(resilientFetcher);
     this.adapters = [
       new GreenhouseAdapter(resilientFetcher),
@@ -89,7 +92,7 @@ export class GenericCareerPageFetcher implements CareerPageFetcher {
       throw new Error(`Career page returned ${response.status}`);
     }
 
-    const html = await response.text();
+    const html = await readBoundedTextResponse(response, "Career page", maximumHtmlResponseBytes);
 
     const embedded = await this.resolveEmbeddedPlatform?.(watch, html);
     if (embedded !== undefined && embedded.length > 0) return embedded;
@@ -109,7 +112,7 @@ export class GenericCareerPageFetcher implements CareerPageFetcher {
     try {
       const response = await this.fetcher(link.sourceUrl, { headers: { "user-agent": "RoleRadarBot/0.1" } });
       if (!response.ok) return link;
-      const html = (await response.text()).slice(0, maximumDetailPageChars);
+      const html = await readBoundedTextResponse(response, "Career detail page", maximumDetailPageChars);
 
       const structured = extractJsonLdJobs(html, { ...watch, careersUrl: link.sourceUrl })[0];
       if (structured !== undefined) return { ...structured, sourceUrl: link.sourceUrl, applyUrl: link.applyUrl ?? link.sourceUrl };
@@ -1094,6 +1097,22 @@ export async function readBoundedJsonResponse<T>(
   sourceName: string,
   maximumBytes = maximumJsonResponseBytes
 ): Promise<T> {
+  return JSON.parse(new TextDecoder().decode(await readBoundedResponse(response, sourceName, maximumBytes))) as T;
+}
+
+export async function readBoundedTextResponse(
+  response: Response,
+  sourceName: string,
+  maximumBytes: number
+): Promise<string> {
+  return new TextDecoder().decode(await readBoundedResponse(response, sourceName, maximumBytes));
+}
+
+async function readBoundedResponse(
+  response: Response,
+  sourceName: string,
+  maximumBytes: number
+): Promise<Uint8Array> {
   const contentLength = Number(response.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > maximumBytes) {
     await response.body?.cancel();
@@ -1105,7 +1124,7 @@ export async function readBoundedJsonResponse<T>(
     if (new TextEncoder().encode(text).byteLength > maximumBytes) {
       throw responseTooLargeError(sourceName, maximumBytes);
     }
-    return JSON.parse(text) as T;
+    return new TextEncoder().encode(text);
   }
 
   const reader = response.body.getReader();
@@ -1134,7 +1153,7 @@ export async function readBoundedJsonResponse<T>(
     offset += chunk.byteLength;
   }
 
-  return JSON.parse(new TextDecoder().decode(bytes)) as T;
+  return bytes;
 }
 
 function responseTooLargeError(sourceName: string, maximumBytes: number): Error {

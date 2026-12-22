@@ -18,18 +18,24 @@
     "reclassify": "node --env-file-if-exists=.env dist/reclassify-jobs.js",
     "seed": "node --env-file-if-exists=.env dist/seed.js",
     "start": "node --env-file-if-exists=.env dist/main.js",
-    "test": "node --test dist/app.e2e.test.js dist/**/*.test.js"
+    "start:source-scan-worker": "node --env-file-if-exists=.env dist/source-scan-worker.js",
+    "test": "node --test dist/app.e2e.test.js dist/**/*.test.js",
+    "test:queue-integration": "node --env-file-if-exists=.env dist/queue/source-scan.integration.js"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
     "@roleradar/domain": "*",
     "argon2": "^0.45.1",
+    "bullmq": "^6.7.0",
+    "compression": "^1.8.2",
     "express": "^4.19.2",
+    "ioredis": "^6.0.0",
     "jsonwebtoken": "^9.0.3",
-    "multer": "^2.4.0",
+    "multer": "^2.5.0",
     "pdf-parse": "^2.4.5"
   },
   "devDependencies": {
+    "@types/compression": "^1.8.1",
     "@types/express": "^4.17.21",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/multer": "^2.3.0",

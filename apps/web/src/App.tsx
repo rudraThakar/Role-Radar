@@ -34,7 +34,6 @@ import {
   createResume,
   deleteCompanyWatch,
   discoverProfileJobs,
-  getMe,
   listCompanyWatches,
   listJobStates,
   listProfiles,
@@ -95,8 +94,7 @@ const workModes = ["ONSITE", "HYBRID", "REMOTE"] as const;
 const employmentTypes = ["FULL_TIME", "INTERNSHIP", "CONTRACT", "PART_TIME"] as const;
 const seniorityFilters = ["FRESHER", "ENTRY_LEVEL", "MID_LEVEL", "SENIOR"] as const;
 const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
-const authStorageKey = "roleradar.accessToken";
-const refreshStorageKey = "roleradar.refreshToken";
+const csrfStorageKey = "roleradar.csrfToken";
 const applicationStages = ["APPLIED", "INTERVIEWING", "OFFER", "REJECTED", "WITHDRAWN"] as const;
 
 type RecommendationTab = (typeof tabs)[number];
@@ -172,9 +170,12 @@ export function App(): JSX.Element {
   const [profiles, setProfiles] = useState<CareerProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(50);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [totalMatches, setTotalMatches] = useState<number | null>(null);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const recommendationRequestRef = useRef(0);
   const selectedProfileRef = useRef<string | null>(null);
-  const feedCacheRef = useRef(new Map<string, { recommendations: Recommendation[]; stateRecords: JobStateRecord[] }>());
+  const feedCacheRef = useRef(new Map<string, { recommendations: Recommendation[]; stateRecords: JobStateRecord[]; nextOffset: number | null; total: number | null }>());
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [companyWatches, setCompanyWatches] = useState<CompanyWatch[]>([]);
   const [companyWatchForm, setCompanyWatchForm] = useState<CompanyWatchFormState>(emptyCompanyWatchForm);
@@ -217,10 +218,7 @@ export function App(): JSX.Element {
       listProfiles(result.accessToken),
       listNotifications(result.accessToken)
     ]);
-    localStorage.setItem(authStorageKey, result.accessToken);
-    if (result.refreshToken.trim().length > 0) {
-      localStorage.setItem(refreshStorageKey, result.refreshToken);
-    }
+    localStorage.setItem(csrfStorageKey, result.csrfToken);
     setAuth(result);
     setProfiles(nextProfiles);
     setNotifications(nextNotifications);
@@ -278,36 +276,18 @@ export function App(): JSX.Element {
   }
 
   useEffect(() => {
-    const storedAccessToken = localStorage.getItem(authStorageKey);
-    const storedRefreshToken = localStorage.getItem(refreshStorageKey);
-    if (storedAccessToken === null && storedRefreshToken === null) {
+    const storedCsrfToken = localStorage.getItem(csrfStorageKey);
+    if (storedCsrfToken === null) {
       setIsRestoringAuth(false);
       return;
     }
+    const csrfToken = storedCsrfToken;
 
     async function restoreAuth(): Promise<void> {
       try {
-        if (storedAccessToken !== null) {
-          const user = await getMe(storedAccessToken);
-          await acceptAuthResult({ user, accessToken: storedAccessToken, refreshToken: storedRefreshToken ?? "" });
-          return;
-        }
-
-        if (storedRefreshToken !== null) {
-          await acceptAuthResult(await refreshAuth(storedRefreshToken));
-        }
+        await acceptAuthResult(await refreshAuth(csrfToken));
       } catch {
-        if (storedRefreshToken !== null) {
-          try {
-            await acceptAuthResult(await refreshAuth(storedRefreshToken));
-          } catch {
-            localStorage.removeItem(authStorageKey);
-            localStorage.removeItem(refreshStorageKey);
-          }
-        } else {
-          localStorage.removeItem(authStorageKey);
-          localStorage.removeItem(refreshStorageKey);
-        }
+        localStorage.removeItem(csrfStorageKey);
       } finally {
         setIsRestoringAuth(false);
       }
@@ -317,12 +297,11 @@ export function App(): JSX.Element {
   }, []);
 
   function handleLogout(): void {
-    const storedRefreshToken = localStorage.getItem(refreshStorageKey);
-    if (storedRefreshToken !== null) {
-      void logout(storedRefreshToken).catch(() => undefined);
+    const csrfToken = auth?.csrfToken ?? localStorage.getItem(csrfStorageKey);
+    if (csrfToken !== null) {
+      void logout(csrfToken).catch(() => undefined);
     }
-    localStorage.removeItem(authStorageKey);
-    localStorage.removeItem(refreshStorageKey);
+    localStorage.removeItem(csrfStorageKey);
     setAuth(null);
     feedCacheRef.current.clear();
     setProfiles([]);
@@ -369,23 +348,47 @@ export function App(): JSX.Element {
     } else {
       setRecommendations(cached.recommendations);
       setStateRecords(cached.stateRecords);
+      setNextOffset(cached.nextOffset);
+      setTotalMatches(cached.total);
     }
     setError(null);
 
     try {
-      const next =
-        tab === "ALL"
-          ? { recommendations: await listRecommendations(auth.accessToken, profileId), stateRecords: [] as JobStateRecord[] }
-          : { recommendations: [] as Recommendation[], stateRecords: await listJobStates(auth.accessToken, profileId, tab) };
+      let next: { recommendations: Recommendation[]; stateRecords: JobStateRecord[]; nextOffset: number | null; total: number | null };
+      if (tab === "ALL") {
+        const result = await listRecommendations(auth.accessToken, profileId);
+        next = { recommendations: result.data, stateRecords: [], nextOffset: result.page.nextOffset, total: result.page.total };
+      } else {
+        next = { recommendations: [], stateRecords: await listJobStates(auth.accessToken, profileId, tab), nextOffset: null, total: null };
+      }
       feedCacheRef.current.set(cacheKey, next);
       if (recommendationRequestRef.current !== requestId) return;
       setRecommendations(next.recommendations);
       setStateRecords(next.stateRecords);
+      setNextOffset(next.nextOffset);
+      setTotalMatches(next.total);
     } catch (caughtError) {
       if (recommendationRequestRef.current !== requestId) return;
       setError(caughtError instanceof Error ? caughtError.message : "Could not load recommendations");
     } finally {
       if (recommendationRequestRef.current === requestId) setIsLoading(false);
+    }
+  }
+
+  async function handleLoadMoreFromServer(): Promise<void> {
+    if (auth === null || selectedProfileId === null || nextOffset === null || isLoadingMore) return;
+    setIsLoadingMore(true);
+    try {
+      const result = await listRecommendations(auth.accessToken, selectedProfileId, nextOffset);
+      setRecommendations((current) => [...current, ...result.data]);
+      setNextOffset(result.page.nextOffset);
+      setTotalMatches(result.page.total);
+      setVisibleLimit((current) => current + result.data.length);
+      feedCacheRef.current.delete(`${selectedProfileId}:${activeTab}`);
+    } catch (caughtError) {
+      setError(caughtError instanceof Error ? caughtError.message : "Could not load more jobs");
+    } finally {
+      setIsLoadingMore(false);
     }
   }
 
@@ -1942,6 +1945,16 @@ export function App(): JSX.Element {
                 type="button"
               >
                 Show more ({filteredDisplayItems.length - visibleLimit} remaining)
+              </button>
+            )}
+            {filteredDisplayItems.length <= visibleLimit && nextOffset !== null && (
+              <button
+                className="secondary-button"
+                disabled={isLoadingMore}
+                onClick={() => void handleLoadMoreFromServer()}
+                type="button"
+              >
+                {isLoadingMore ? "Loading..." : `Load more matches${totalMatches === null ? "" : ` (${totalMatches - recommendations.length} more)`}`}
               </button>
             )}
           </section>

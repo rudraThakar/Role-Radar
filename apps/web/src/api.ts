@@ -7,7 +7,7 @@ export interface AuthUser {
 export interface AuthResult {
   user: AuthUser;
   accessToken: string;
-  refreshToken: string;
+  csrfToken: string;
 }
 
 export interface CareerProfile {
@@ -205,19 +205,21 @@ export async function getMe(accessToken: string): Promise<AuthUser> {
   return response.data;
 }
 
-export async function refreshAuth(refreshToken: string): Promise<AuthResult> {
+export async function refreshAuth(csrfToken: string): Promise<AuthResult> {
   const response = await apiRequest<{ data: AuthResult }>("/api/v1/auth/refresh", {
     method: "POST",
-    body: JSON.stringify({ refreshToken })
+    headers: { "x-csrf-token": csrfToken },
+    body: JSON.stringify({})
   });
 
   return response.data;
 }
 
-export async function logout(refreshToken: string): Promise<void> {
+export async function logout(csrfToken: string): Promise<void> {
   await apiRequest<void>("/api/v1/auth/logout", {
     method: "POST",
-    body: JSON.stringify({ refreshToken })
+    headers: { "x-csrf-token": csrfToken },
+    body: JSON.stringify({})
   });
 }
 
@@ -429,12 +431,21 @@ export async function markNotificationRead(accessToken: string, notificationId: 
   return response.data;
 }
 
-export async function listRecommendations(accessToken: string, profileId: string): Promise<Recommendation[]> {
-  const response = await apiRequest<{ data: Recommendation[] }>(`/api/v1/profiles/${profileId}/recommendations`, {
-    accessToken
-  });
+export interface RecommendationPage {
+  data: Recommendation[];
+  page: { total: number; offset: number; limit: number; nextOffset: number | null };
+}
 
-  return response.data;
+export async function listRecommendations(
+  accessToken: string,
+  profileId: string,
+  offset = 0,
+  limit = 100
+): Promise<RecommendationPage> {
+  return apiRequest<RecommendationPage>(
+    `/api/v1/profiles/${profileId}/recommendations?offset=${offset}&limit=${limit}`,
+    { accessToken }
+  );
 }
 
 export async function setJobState(
@@ -494,6 +505,7 @@ async function apiRequest<TResponse>(
 
   const response = await resilientFetch(toApiUrl(path), {
     ...options,
+    credentials: "include",
     headers
   });
 
@@ -519,6 +531,7 @@ async function uploadRequest<TResponse>(
 
   const response = await resilientFetch(toApiUrl(path), {
     ...options,
+    credentials: "include",
     headers
   });
 

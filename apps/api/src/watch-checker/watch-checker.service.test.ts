@@ -6,6 +6,7 @@ import { InMemoryJobRepository } from "../jobs/job.repository.js";
 import {
   extractJobLinks,
   PlatformCareerPageFetcher,
+  readBoundedTextResponse,
   readBoundedJsonResponse,
   type CareerPageFetcher
 } from "./career-page-fetcher.js";
@@ -94,6 +95,15 @@ describe("career page fetcher", () => {
     await assert.rejects(
       readBoundedJsonResponse(response, "Test ATS", 20),
       /Test ATS response exceeds the .* safety limit/
+    );
+  });
+
+  it("rejects oversized HTML responses before buffering the full page", async () => {
+    const response = new Response("x".repeat(100));
+
+    await assert.rejects(
+      readBoundedTextResponse(response, "Test careers page", 20),
+      /Test careers page response exceeds the .* safety limit/
     );
   });
 

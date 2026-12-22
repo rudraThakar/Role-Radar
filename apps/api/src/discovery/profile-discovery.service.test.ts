@@ -19,6 +19,47 @@ const source: DiscoverySource = {
 };
 
 describe("profile discovery service", () => {
+  it("discovers one source independently for queued processing", async () => {
+    const sourceRepository = new InMemoryDiscoverySourceRepository([source]);
+    const service = new ProfileDiscoveryService(
+      new InMemoryProfileRepository(),
+      new InMemoryJobRepository(),
+      { async fetchJobs() { return []; } },
+      sourceRepository,
+      []
+    );
+
+    const result = await service.discoverSourceById(source.id);
+
+    assert.equal(result.sourceId, source.id);
+    assert.equal(result.failed, false);
+    assert.equal(sourceRepository.runs.length, 1);
+  });
+
+  it("rejects a queued source that is not active", async () => {
+    const service = new ProfileDiscoveryService(
+      new InMemoryProfileRepository(),
+      new InMemoryJobRepository(),
+      { async fetchJobs() { return []; } },
+      new InMemoryDiscoverySourceRepository([source]),
+      []
+    );
+
+    await assert.rejects(service.discoverSourceById("missing-source"), /Active discovery source not found/);
+  });
+
+  it("rejects a failed queued scan so the queue can retry it", async () => {
+    const service = new ProfileDiscoveryService(
+      new InMemoryProfileRepository(),
+      new InMemoryJobRepository(),
+      { async fetchJobs() { throw new Error("provider unavailable"); } },
+      new InMemoryDiscoverySourceRepository([source]),
+      []
+    );
+
+    await assert.rejects(service.discoverSourceById(source.id), /provider unavailable/);
+  });
+
   it("stores the shared source pool but returns only profile-eligible jobs", async () => {
     const profileRepository = new InMemoryProfileRepository();
     const jobRepository = new InMemoryJobRepository();

@@ -10,6 +10,8 @@ type RunStatus = "RUNNING" | "COMPLETED" | "FAILED";
 
 interface DiscoveryRun {
   id: string;
+  userId: string;
+  profileId: string;
   status: RunStatus;
   startedAt: Date;
   completedAt?: Date;
@@ -37,13 +39,21 @@ export class ProfileDiscoveryController {
     const user = requireAuthUser(request);
     const profileId = requiredProfileId(request);
 
-    const running = [...this.runs.values()].find((run) => run.status === "RUNNING");
+    const running = [...this.runs.values()].find(
+      (run) => run.status === "RUNNING" && run.userId === user.id && run.profileId === profileId
+    );
     if (running !== undefined) {
       response.status(202).json({ data: toPublicRun(running) });
       return;
     }
 
-    const run: DiscoveryRun = { id: randomUUID(), status: "RUNNING", startedAt: new Date() };
+    const run: DiscoveryRun = {
+      id: randomUUID(),
+      userId: user.id,
+      profileId,
+      status: "RUNNING",
+      startedAt: new Date()
+    };
     this.runs.set(run.id, run);
     while (this.runs.size > retainedRuns) {
       const oldest = this.runs.keys().next().value;
@@ -56,9 +66,10 @@ export class ProfileDiscoveryController {
   }
 
   async status(request: Request, response: Response): Promise<void> {
-    requireAuthUser(request);
+    const user = requireAuthUser(request);
+    const profileId = requiredProfileId(request);
     const run = this.runs.get(request.params.runId ?? "");
-    if (run === undefined) {
+    if (run === undefined || run.userId !== user.id || run.profileId !== profileId) {
       throw new HttpError(404, "Discovery run not found");
     }
     response.status(200).json({ data: toPublicRun(run) });

@@ -1,3 +1,5 @@
+import { jobCountries } from "@roleradar/domain";
+
 import { normalizeRawJobPosting } from "./ingestion/job-normalizer.js";
 import { prisma } from "./shared/prisma.js";
 
@@ -28,6 +30,7 @@ async function main(): Promise<void> {
       await prisma.job.update({
         where: { id: job.id },
         data: {
+          countries: jobCountries(job),
           domains: normalized.domains as never,
           seniority: normalized.seniority,
           employmentType: normalized.employmentType,

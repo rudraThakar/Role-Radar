@@ -1,11 +1,13 @@
-import { buildJobFingerprint, canonicalizeJobUrl, type CanonicalJob, type ProfileDomain } from "@roleradar/domain";
-import type { ProfileDomain as PrismaProfileDomain, PrismaClient } from "@prisma/client";
+import { buildJobFingerprint, canonicalizeJobUrl, homeCountryKeys, jobCountries, type CanonicalJob, type CareerProfile, type ProfileDomain } from "@roleradar/domain";
+import type { Prisma, ProfileDomain as PrismaProfileDomain, PrismaClient } from "@prisma/client";
 
 import type { CreateJobInput } from "./job.dto.js";
 
 export interface JobRepository {
   findAll(): Promise<CanonicalJob[]>;
   findByDomain(domain: ProfileDomain): Promise<CanonicalJob[]>;
+  /** Narrows by cheap hard constraints; exact eligibility is still decided by the domain layer. */
+  findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]>;
   findById(jobId: string): Promise<CanonicalJob | null>;
   create(input: CreateJobInput): Promise<CanonicalJob>;
   upsertBySourceUrl(input: CreateJobInput): Promise<{ job: CanonicalJob; created: boolean }>;
@@ -23,6 +25,10 @@ export class InMemoryJobRepository implements JobRepository {
 
   async findByDomain(domain: ProfileDomain): Promise<CanonicalJob[]> {
     return (await this.findAll()).filter((job) => job.domains.includes(domain));
+  }
+
+  async findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]> {
+    return profile.domain === "GENERAL" ? this.findAll() : this.findByDomain(profile.domain);
   }
 
   async findById(jobId: string): Promise<CanonicalJob | null> {
@@ -109,6 +115,16 @@ export class PrismaJobRepository implements JobRepository {
     return jobs.map(toCanonicalJob).filter((job) => isLikelyRealJobSourceUrl(job.sourceUrl));
   }
 
+  async findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]> {
+    const jobs = await this.prisma.job.findMany({
+      where: buildCandidateWhere(profile),
+      orderBy: { discoveredAt: "desc" },
+      take: 5000
+    });
+
+    return jobs.map(toCanonicalJob).filter((job) => isLikelyRealJobSourceUrl(job.sourceUrl));
+  }
+
   async findById(jobId: string): Promise<CanonicalJob | null> {
     const job = await this.prisma.job.findUnique({
       where: { id: jobId }
@@ -185,6 +201,43 @@ export class PrismaJobRepository implements JobRepository {
   }
 }
 
+// Mirrors the hard rules in evaluateEligibility so the database discards
+// impossible rows before they are loaded. Rows with unknown values pass through:
+// the domain layer stays the single authority for the final decision.
+export function buildCandidateWhere(profile: CareerProfile): Prisma.JobWhereInput {
+  const and: Prisma.JobWhereInput[] = [
+    { sourceUrl: { not: { startsWith: "https://jobs.example.local/" } } },
+    { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+    { OR: [{ minimumExperienceMonths: null }, { minimumExperienceMonths: { lte: profile.experienceMonths } }] }
+  ];
+
+  if (profile.domain !== "GENERAL") {
+    and.push({ domains: { has: profile.domain as PrismaProfileDomain } });
+  }
+  if (profile.includeInternationalRoles !== true) {
+    // Empty means "not backfilled yet": let the domain layer decide those rows.
+    and.push({
+      OR: [{ countries: { hasSome: homeCountryKeys(profile.citizenshipCountry ?? "India") } }, { countries: { isEmpty: true } }]
+    });
+  }
+  if (profile.experienceMonths < 48) {
+    and.push({ seniority: { not: "SENIOR" } });
+  }
+  if (profile.seeksEmploymentTypes.length > 0) {
+    and.push({ employmentType: { in: [...profile.seeksEmploymentTypes, "UNKNOWN"] } });
+  }
+  if (profile.preferredWorkModes.length > 0) {
+    and.push({ workMode: { in: [...profile.preferredWorkModes, "UNKNOWN"] } });
+  }
+  if (profile.excludedCompanies.length > 0) {
+    and.push({
+      NOT: profile.excludedCompanies.map((companyName) => ({ companyName: { equals: companyName, mode: "insensitive" as const } }))
+    });
+  }
+
+  return { AND: and };
+}
+
 function normalizeJobUrls(input: CreateJobInput): CreateJobInput {
   return {
     ...input,
@@ -235,9 +288,11 @@ function toCreateJobInput(job: CanonicalJob): CreateJobInput {
 function toPrismaJobWriteInput(input: CreateJobInput): Omit<CreateJobInput, "domains"> & {
   domains: PrismaProfileDomain[];
   eligibleGraduationYears: number[];
+  countries: string[];
 } {
   return {
     ...input,
+    countries: jobCountries(input),
     // Prisma's generated enum is refreshed by `db:generate` after migrations.
     // Keep this cast at the persistence boundary so the domain package remains
     // the single source of truth for supported profile domains.

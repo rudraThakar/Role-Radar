@@ -1,3 +1,4 @@
+import compression from "compression";
 import express, { type Express } from "express";
 
 import { createAuthMiddleware } from "./auth/auth.middleware.js";
@@ -14,6 +15,11 @@ import {
   type DiscoverySourceRepository
 } from "./discovery/discovery-source.repository.js";
 import { ProfileDiscoveryService } from "./discovery/profile-discovery.service.js";
+import {
+  QueuedDiscoveryService,
+  type QueuedDiscoveryDispatcher
+} from "./discovery/queued-discovery.service.js";
+import { PrismaQueuedDiscoveryRunRepository } from "./discovery/queued-discovery-run.repository.js";
 import { PrismaNotificationRepository, type NotificationRepository } from "./notifications/notification.repository.js";
 import { createNotificationRouter } from "./notifications/notification.routes.js";
 import { NotificationService } from "./notifications/notification.service.js";
@@ -30,6 +36,7 @@ import { PrismaProfileRepository, type ProfileRepository } from "./profiles/prof
 import { ProfileService } from "./profiles/profile.service.js";
 import { createRecommendationRouter } from "./recommendations/recommendation.routes.js";
 import { RecommendationService } from "./recommendations/recommendation.service.js";
+import { createSourceScanQueue } from "./queue/source-scan.queue.js";
 import { PrismaResumeRepository, type ResumeRepository } from "./resumes/resume.repository.js";
 import { createResumeRouter } from "./resumes/resume.routes.js";
 import { ResumeService } from "./resumes/resume.service.js";
@@ -38,7 +45,10 @@ import { createScheduledDiscoveryRouter } from "./scheduling/scheduled-discovery
 import { ScheduledDiscoveryService } from "./scheduling/scheduled-discovery.service.js";
 import { createCorsMiddleware } from "./shared/cors.js";
 import { errorHandler } from "./shared/error-handler.js";
+import { createInternalSecretMiddleware } from "./shared/internal-secret.middleware.js";
 import { prisma } from "./shared/prisma.js";
+import { checkApplicationReadiness } from "./shared/readiness.js";
+import { createRateLimiter } from "./shared/rate-limit.js";
 import { securityHeaders } from "./shared/security-headers.js";
 import { PlatformCareerPageFetcher, type CareerPageFetcher } from "./watch-checker/career-page-fetcher.js";
 import { WatchCheckerService } from "./watch-checker/watch-checker.service.js";
@@ -55,7 +65,9 @@ export interface AppDependencies {
   userRepository?: UserRepository;
   careerPageFetcher?: CareerPageFetcher;
   discoverySourceRepository?: DiscoverySourceRepository;
+  queuedDiscoveryService?: QueuedDiscoveryDispatcher;
   readinessCheck?: () => Promise<void>;
+  redisReadinessCheck?: () => Promise<void>;
   jwtSecret?: string;
   cronSecret?: string;
 }
@@ -74,7 +86,10 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   const careerPageFetcher = dependencies.careerPageFetcher ?? new PlatformCareerPageFetcher();
   const discoverySourceRepository =
     dependencies.discoverySourceRepository ?? new PrismaDiscoverySourceRepository(prisma);
+  const queuedDiscoveryService =
+    dependencies.queuedDiscoveryService ?? createQueuedDiscoveryService(discoverySourceRepository, process.env.REDIS_URL);
   const readinessCheck = dependencies.readinessCheck ?? checkDatabaseReadiness;
+  const redisReadinessCheck = dependencies.redisReadinessCheck ?? createRedisReadinessCheck(process.env.REDIS_URL);
   const authService = new AuthService(
     userRepository,
     refreshSessionRepository,
@@ -82,6 +97,9 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     process.env.GOOGLE_CLIENT_ID
   );
   const authenticate = createAuthMiddleware(authService);
+  const authorizeCatalogWrite = createInternalSecretMiddleware(
+    dependencies.cronSecret ?? process.env.CRON_SECRET
+  );
   const jobStateService = new JobStateService(profileRepository, jobRepository, jobStateRepository);
   const watchCheckerService = new WatchCheckerService(
     companyWatchRepository,
@@ -114,6 +132,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.set("trust proxy", 1);
   app.use(securityHeaders);
   app.use(createCorsMiddleware(process.env.CORS_ORIGIN));
+  app.use(compression());
   app.use(express.json());
 
   app.get("/health", (_request, response) => {
@@ -124,12 +143,12 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   });
 
   app.get("/ready", async (_request, response) => {
-    try {
-      await readinessCheck();
-      response.status(200).json({ status: "ready", service: "roleradar-api", database: "reachable" });
-    } catch {
-      response.status(503).json({ status: "not_ready", service: "roleradar-api", database: "unreachable" });
-    }
+    const readiness = await checkApplicationReadiness(readinessCheck, redisReadinessCheck);
+    response.status(readiness.ready ? 200 : 503).json({
+      status: readiness.ready ? "ready" : "not_ready",
+      service: "roleradar-api",
+      ...readiness.components
+    });
   });
 
   app.get("/api/v1", (_request, response) => {
@@ -139,9 +158,13 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     });
   });
 
-  app.use("/api/v1/auth", createAuthRouter(authService, authenticate));
+  app.use(
+    "/api/v1/auth",
+    createRateLimiter({ maximumRequests: 10, windowMs: 15 * 60 * 1_000 }),
+    createAuthRouter(authService, authenticate)
+  );
   app.use("/api/v1/notifications", createNotificationRouter(notificationService, authenticate));
-  app.use("/api/v1/jobs", createJobRouter(jobService, authenticate));
+  app.use("/api/v1/jobs", createJobRouter(jobService, authenticate, authorizeCatalogWrite));
   app.use(
     "/api/v1/profiles/:profileId/recommendations",
     createRecommendationRouter(recommendationService, authenticate)
@@ -150,19 +173,94 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   app.use("/api/v1/profiles/:profileId/resumes", createResumeRouter(resumeService, resumeFileStorage, authenticate));
   app.use("/api/v1/profiles/:profileId/company-watches", createCompanyWatchRouter(companyWatchService, authenticate));
   app.use("/api/v1/profiles/:profileId/discovery", createProfileDiscoveryRouter(profileDiscoveryService, authenticate));
-  app.use("/api/v1/profiles/:profileId/ingestion", createJobIngestionRouter(jobIngestionService, authenticate));
+  app.use(
+    "/api/v1/profiles/:profileId/ingestion",
+    createJobIngestionRouter(jobIngestionService, authenticate, authorizeCatalogWrite)
+  );
   app.use("/api/v1/profiles", createProfileRouter(profileService, authenticate));
   app.use(
     "/api/v1/internal/schedules",
-    createScheduledDiscoveryRouter(scheduledDiscoveryService, dependencies.cronSecret ?? process.env.CRON_SECRET)
+    createScheduledDiscoveryRouter(
+      scheduledDiscoveryService,
+      dependencies.cronSecret ?? process.env.CRON_SECRET,
+      queuedDiscoveryService
+    )
   );
   app.use(errorHandler);
 
   return app;
 }
 
+function createQueuedDiscoveryService(
+  sourceRepository: DiscoverySourceRepository,
+  redisUrl: string | undefined
+): QueuedDiscoveryDispatcher | undefined {
+  if (redisUrl === undefined || redisUrl.trim().length === 0) return undefined;
+
+  return {
+    async dispatch() {
+      const queue = createSourceScanQueue(redisUrl);
+      try {
+        return await new QueuedDiscoveryService(
+          sourceRepository,
+          queue,
+          new PrismaQueuedDiscoveryRunRepository(prisma)
+        ).dispatch();
+      } finally {
+        await queue.close();
+      }
+    },
+    async retryFailed(runId) {
+      const queue = createSourceScanQueue(redisUrl);
+      try {
+        return await new QueuedDiscoveryService(
+          sourceRepository,
+          queue,
+          new PrismaQueuedDiscoveryRunRepository(prisma)
+        ).retryFailed(runId);
+      } finally {
+        await queue.close();
+      }
+    },
+    async metrics() {
+      const queue = createSourceScanQueue(redisUrl);
+      try {
+        return await new QueuedDiscoveryService(
+          sourceRepository,
+          queue,
+          new PrismaQueuedDiscoveryRunRepository(prisma)
+        ).metrics();
+      } finally {
+        await queue.close();
+      }
+    },
+    status(runId) {
+      return new PrismaQueuedDiscoveryRunRepository(prisma).findById(runId);
+    }
+  };
+}
+
 async function checkDatabaseReadiness(): Promise<void> {
   await prisma.$queryRaw`SELECT 1`;
+}
+
+function createRedisReadinessCheck(redisUrl: string | undefined): (() => Promise<void>) | undefined {
+  if (redisUrl === undefined || redisUrl.trim().length === 0) return undefined;
+  return async () => {
+    const queue = createSourceScanQueue(redisUrl);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        queue.waitUntilReady(),
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => reject(new Error("Redis readiness check timed out")), 2_000);
+        })
+      ]);
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+      await queue.close();
+    }
+  };
 }
 
 function requiredEnv(name: string): string {

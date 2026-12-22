@@ -17,6 +17,7 @@ export interface DiscoveryRunMetrics {
 export interface DiscoverySourceRepository {
   ensureSources(sources: DiscoverySource[]): Promise<void>;
   findActive(): Promise<DiscoverySource[]>;
+  findActiveById(sourceId: string): Promise<DiscoverySource | null>;
   recordRun(sourceId: string, startedAt: Date, completedAt: Date, metrics: DiscoveryRunMetrics): Promise<void>;
 }
 
@@ -36,6 +37,10 @@ export class InMemoryDiscoverySourceRepository implements DiscoverySourceReposit
 
   async findActive(): Promise<DiscoverySource[]> {
     return [...this.sources.values()];
+  }
+
+  async findActiveById(sourceId: string): Promise<DiscoverySource | null> {
+    return this.sources.get(sourceId) ?? null;
   }
 
   async recordRun(
@@ -95,6 +100,28 @@ export class PrismaDiscoverySourceRepository implements DiscoverySourceRepositor
       roleKeywords: source.roleKeywords,
       ...(source.stage === null ? {} : { stage: source.stage as CompanyStage })
     }));
+  }
+
+  async findActiveById(sourceId: string): Promise<DiscoverySource | null> {
+    const sources = await this.prisma.$queryRaw<DiscoverySourceRow[]>`
+      SELECT "id", "companyName", "careersUrl", "provider", "domains", "locations", "roleKeywords", "stage"
+      FROM "JobDiscoverySource"
+      WHERE "id" = ${sourceId} AND "isActive" = true
+      LIMIT 1
+    `;
+    const source = sources[0];
+    if (source === undefined) return null;
+
+    return {
+      id: source.id,
+      companyName: source.companyName,
+      careersUrl: source.careersUrl,
+      provider: source.provider as DiscoveryProvider,
+      domains: source.domains as ProfileDomain[],
+      locations: source.locations,
+      roleKeywords: source.roleKeywords,
+      ...(source.stage === null ? {} : { stage: source.stage as CompanyStage })
+    };
   }
 
   async recordRun(
