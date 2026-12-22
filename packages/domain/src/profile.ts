@@ -9,6 +9,8 @@ export interface CareerProfile {
   preferredRoles: string[];
   preferredLocations: string[];
   preferredWorkModes: WorkMode[];
+  /** When non-empty, only jobs tagged with at least one of these niches are shown. */
+  preferredNiches?: string[];
   citizenshipCountry?: string;
   includeInternationalRoles?: boolean;
   minimumSalary?: number;

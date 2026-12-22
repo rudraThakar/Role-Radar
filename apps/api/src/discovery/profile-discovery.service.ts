@@ -8,6 +8,7 @@ import { isStrictProfileMatch } from "../recommendations/recommendation.service.
 import { HttpError } from "../shared/http-error.js";
 import type { CareerPageFetcher } from "../watch-checker/career-page-fetcher.js";
 import type { DiscoverySourceRepository } from "./discovery-source.repository.js";
+import { nicheHintsFor } from "./niche-sources.js";
 import { defaultDiscoverySources, type DiscoverySource } from "./source-registry.js";
 
 export interface ProfileDiscoverySummary {
@@ -177,6 +178,10 @@ export class ProfileDiscoveryService {
         try {
           const normalizedJob = normalizeRawJobPosting(rawJob);
           if (source.stage !== undefined) normalizedJob.companyStage = source.stage;
+          const nicheHints = nicheHintsFor(source);
+          if (nicheHints.length > 0) {
+            normalizedJob.niches = [...new Set([...(normalizedJob.niches ?? []), ...nicheHints])];
+          }
           const persisted = await this.jobRepository.upsertBySourceUrl(normalizedJob);
           seenJobIds.add(persisted.job.id);
           result.normalized += 1;

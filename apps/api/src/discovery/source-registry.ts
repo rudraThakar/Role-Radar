@@ -1,5 +1,6 @@
 import type { CompanyStage, ProfileDomain } from "@roleradar/domain";
 
+import { nicheSources } from "./niche-sources.js";
 import { verifiedSources } from "./verified-sources.js";
 
 export type DiscoveryProvider = "GREENHOUSE" | "LEVER" | "ASHBY" | "WORKDAY" | "WORKABLE" | "SMARTRECRUITERS" | "EIGHTFOLD" | "ORACLE_HCM" | "HTML";
@@ -449,6 +450,7 @@ const existingStartupIds = new Set([
 ]);
 
 additionalSources.push(...verifiedSources);
+additionalSources.push(...nicheSources.map(([id, companyName, url, provider, domains, , stage]): CompactSource => [id, companyName, url, provider, domains, ...(stage === undefined ? [] : [stage])] as CompactSource));
 
 const knownIds = new Set(defaultDiscoverySources.map((source) => source.id));
 for (const source of defaultDiscoverySources) {

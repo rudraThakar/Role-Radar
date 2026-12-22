@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   buildRecommendation,
+  classifyJobNiches,
   buildJobFingerprint,
   canonicalizeJobUrl,
   classifyJobDomain,
@@ -371,5 +372,43 @@ describe("jobCountries", () => {
     const keys = homeCountryKeys("India");
     assert.ok(!jobCountries({ locations: ["Austin, TX"], workMode: "ONSITE" }).some((key) => keys.includes(key)));
     assert.deepEqual(jobCountries({ locations: [], workMode: "ONSITE" }), []);
+  });
+});
+
+describe("job niches", () => {
+  const base = { title: "Backend Engineer", description: "", companyName: "Acme", workMode: "ONSITE" as const };
+
+  it("tags web3 and climate from strong title or company signals", () => {
+    assert.deepEqual(classifyJobNiches({ ...base, title: "Solidity Smart Contract Engineer" }), ["WEB3"]);
+    assert.deepEqual(classifyJobNiches({ ...base, companyName: "Solar Grid Climate Labs" }), ["CLIMATE"]);
+  });
+
+  it("needs three distinct description terms and ignores single stray mentions", () => {
+    assert.deepEqual(classifyJobNiches({ ...base, description: "We value sustainability." }), []);
+    assert.deepEqual(classifyJobNiches({ ...base, description: "Renewable energy and battery storage." }), []);
+    assert.deepEqual(
+      classifyJobNiches({ ...base, description: "Build tooling for renewable energy, battery storage and grid operators." }),
+      ["CLIMATE"]
+    );
+  });
+
+  it("adds REMOTE for remote jobs and keeps source hints", () => {
+    assert.deepEqual(classifyJobNiches({ ...base, workMode: "REMOTE" }, ["WEB3"]), ["REMOTE", "WEB3"]);
+  });
+
+  it("makes jobs outside a profile's niches ineligible", () => {
+    const profile = {
+      id: "p", name: "n", domain: "SOFTWARE" as const, experienceMonths: 0, preferredRoles: [], preferredLocations: [],
+      preferredWorkModes: [], preferredNiches: ["WEB3"], targetCompanies: [], excludedCompanies: [], includedKeywords: [],
+      excludedKeywords: [], skills: [], seeksEmploymentTypes: []
+    };
+    const job = {
+      id: "j", companyName: "Acme", title: "Engineer", normalizedTitle: "engineer", description: "", employmentType: "FULL_TIME" as const,
+      seniority: "ENTRY_LEVEL" as const, domains: ["SOFTWARE" as const], skills: [], locations: ["Pune, India"],
+      workMode: "ONSITE" as const, sourceUrl: "https://x.com/jobs/1", applyUrl: "https://x.com/jobs/1", discoveredAt: new Date(), evidence: []
+    };
+    assert.equal(evaluateEligibility({ ...job, niches: ["CLIMATE"] }, profile).eligibility, "INELIGIBLE");
+    assert.notEqual(evaluateEligibility({ ...job, niches: ["WEB3"] }, profile).eligibility, "INELIGIBLE");
+    assert.equal(evaluateEligibility(job, profile).eligibility, "INELIGIBLE");
   });
 });

@@ -19,6 +19,7 @@ export interface CareerProfile {
   preferredRoles: string[];
   preferredLocations: string[];
   preferredWorkModes: string[];
+  preferredNiches?: string[];
   citizenshipCountry?: string;
   includeInternationalRoles?: boolean;
   targetCompanies: string[];
@@ -144,6 +145,7 @@ export interface Job {
   seniority: string;
   domains: string[];
   skills: string[];
+  niches?: string[];
   locations: string[];
   workMode: string;
   applyUrl: string;
@@ -287,6 +289,7 @@ export async function updateProfile(
       | "preferredRoles"
       | "preferredLocations"
       | "preferredWorkModes"
+      | "preferredNiches"
       | "citizenshipCountry"
       | "includeInternationalRoles"
       | "skills"
@@ -580,4 +583,33 @@ function toApiUrl(path: string): string {
   }
 
   return `${baseUrl.replace(/\/$/, "")}${path}`;
+}
+
+export interface NicheSummary {
+  niche: string;
+  label: string;
+  count: number;
+}
+
+export interface PublicJobPage {
+  data: Job[];
+  page: { total: number; offset: number; limit: number; nextOffset: number | null };
+}
+
+export async function listPublicNiches(): Promise<NicheSummary[]> {
+  return (await apiRequest<{ data: NicheSummary[] }>("/api/v1/public/niches")).data;
+}
+
+export async function searchPublicJobs(params: {
+  niche?: string;
+  q?: string;
+  workMode?: string;
+  offset?: number;
+}): Promise<PublicJobPage> {
+  const query = new URLSearchParams();
+  if (params.niche) query.set("niche", params.niche);
+  if (params.q) query.set("q", params.q);
+  if (params.workMode) query.set("workMode", params.workMode);
+  query.set("offset", String(params.offset ?? 0));
+  return apiRequest<PublicJobPage>(`/api/v1/public/jobs?${query.toString()}`);
 }

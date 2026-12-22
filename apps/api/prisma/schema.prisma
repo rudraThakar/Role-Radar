@@ -110,6 +110,7 @@ model Job {
   employmentType          EmploymentType
   seniority               Seniority
   domains                 ProfileDomain[]
+  niches                  String[]
   skills                  String[]
   minimumExperienceMonths Int?
   maximumExperienceMonths Int?
@@ -137,6 +138,7 @@ model Job {
   @@index([seniority])
   @@index([workMode])
   @@index([domains], type: Gin, map: "Job_domains_gin_idx")
+  @@index([niches], type: Gin, map: "Job_niches_gin_idx")
   @@index([locations], type: Gin, map: "Job_locations_gin_idx")
   @@index([countries], type: Gin, map: "Job_countries_gin_idx")
   @@index([expiresAt])
@@ -224,6 +226,7 @@ model CareerProfile {
   preferredRoles       String[]
   preferredLocations   String[]
   preferredWorkModes   WorkMode[]
+  preferredNiches      String[]
   citizenshipCountry  String           @default("India")
   includeInternationalRoles Boolean     @default(false)
   minimumSalary        Int?

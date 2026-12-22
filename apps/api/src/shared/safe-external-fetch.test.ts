@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { createServer, request } from "node:http";
 import { describe, it } from "node:test";
 
-import { assertSafeExternalUrl, createSafeExternalFetch } from "./safe-external-fetch.js";
+import { assertSafeExternalUrl, createSafeExternalFetch, pinnedLookup } from "./safe-external-fetch.js";
 
 describe("safe external fetch", () => {
   it("rejects unsafe schemes, credentials, and private network targets", async () => {
@@ -26,5 +27,28 @@ describe("safe external fetch", () => {
 
     await assert.rejects(guardedFetch("https://example.com/jobs"), /private or reserved/);
     assert.equal(requests, 1);
+  });
+
+  it("pins the connection address in the form Node's request expects", async () => {
+    const server = createServer((_request, response) => response.end("ok"));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      const body = await new Promise<string>((resolve, reject) => {
+        const outgoing = request(
+          { host: "jobs.example.test", port, lookup: pinnedLookup({ address: "127.0.0.1", family: 4 }) },
+          (incoming) => {
+            let text = "";
+            incoming.on("data", (chunk: Buffer) => (text += chunk.toString()));
+            incoming.on("end", () => resolve(text));
+          }
+        );
+        outgoing.on("error", reject);
+        outgoing.end();
+      });
+      assert.equal(body, "ok");
+    } finally {
+      server.close();
+    }
   });
 });

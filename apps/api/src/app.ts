@@ -29,6 +29,8 @@ import { PrismaJobStateRepository, type JobStateRepository } from "./job-states/
 import { createJobStateRouter } from "./job-states/job-state.routes.js";
 import { JobStateService } from "./job-states/job-state.service.js";
 import { createJobRouter } from "./jobs/job.routes.js";
+import { PublicBoardService } from "./public-board/public-board.service.js";
+import { createPublicBoardRouter } from "./public-board/public-board.routes.js";
 import { PrismaJobRepository, type JobRepository } from "./jobs/job.repository.js";
 import { JobService } from "./jobs/job.service.js";
 import { createProfileRouter } from "./profiles/profile.routes.js";
@@ -116,6 +118,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   );
   const jobIngestionService = new JobIngestionService(profileRepository, jobRepository);
   const jobService = new JobService(jobRepository);
+  const publicBoardService = new PublicBoardService(jobRepository);
   const profileService = new ProfileService(profileRepository);
   const recommendationService = new RecommendationService(profileRepository, jobRepository, jobStateRepository);
   const resumeService = new ResumeService(profileRepository, resumeRepository);
@@ -164,6 +167,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     createAuthRouter(authService, authenticate)
   );
   app.use("/api/v1/notifications", createNotificationRouter(notificationService, authenticate));
+  app.use("/api/v1/public", createPublicBoardRouter(publicBoardService));
   app.use("/api/v1/jobs", createJobRouter(jobService, authenticate, authorizeCatalogWrite));
   app.use(
     "/api/v1/profiles/:profileId/recommendations",

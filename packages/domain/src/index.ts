@@ -2,6 +2,7 @@ export * from "./classification.js";
 export * from "./deduplication.js";
 export * from "./eligibility.js";
 export * from "./job.js";
+export * from "./niches.js";
 export * from "./profile.js";
 export * from "./profile-suggestions.js";
 export * from "./recommendation.js";

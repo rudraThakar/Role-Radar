@@ -65,6 +65,7 @@ export interface CanonicalJob {
   employmentType: EmploymentType;
   seniority: Seniority;
   domains: ProfileDomain[];
+  niches?: string[];
   skills: string[];
   minimumExperienceMonths?: number;
   maximumExperienceMonths?: number;
