@@ -6,6 +6,10 @@ import { prisma } from "./shared/prisma.js";
 
 const batchSize = 200;
 
+function sameList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
 // Re-derives domains, seniority and experience for stored jobs after the
 // classification rules change, so old rows stop leaking into the wrong feeds.
 async function main(): Promise<void> {
@@ -28,18 +32,27 @@ async function main(): Promise<void> {
         sourceUrl: job.sourceUrl,
         locations: job.locations
       });
-      await prisma.job.update({
-        where: { id: job.id },
-        data: {
-          countries: jobCountries(job),
-          niches: classifyJobNiches(normalized, job.sourceId === null ? [] : nicheHintsFor({ id: job.sourceId, careersUrl: "" })),
-          domains: normalized.domains as never,
-          seniority: normalized.seniority,
-          employmentType: normalized.employmentType,
-          minimumExperienceMonths: normalized.minimumExperienceMonths ?? null,
-          maximumExperienceMonths: normalized.maximumExperienceMonths ?? null
-        }
-      });
+      const next = {
+        countries: jobCountries(job),
+        niches: classifyJobNiches(normalized, job.sourceId === null ? [] : nicheHintsFor({ id: job.sourceId, careersUrl: "" })),
+        domains: normalized.domains,
+        seniority: normalized.seniority,
+        employmentType: normalized.employmentType,
+        minimumExperienceMonths: normalized.minimumExperienceMonths ?? null,
+        maximumExperienceMonths: normalized.maximumExperienceMonths ?? null
+      };
+      // Builds run this on every deploy; writing only changed rows keeps it fast on a large table.
+      const unchanged =
+        sameList(job.countries, next.countries) &&
+        sameList(job.niches, next.niches) &&
+        sameList(job.domains, next.domains) &&
+        job.seniority === next.seniority &&
+        job.employmentType === next.employmentType &&
+        job.minimumExperienceMonths === next.minimumExperienceMonths &&
+        job.maximumExperienceMonths === next.maximumExperienceMonths;
+      if (unchanged) continue;
+
+      await prisma.job.update({ where: { id: job.id }, data: { ...next, domains: next.domains as never } });
       updated += 1;
     }
 
