@@ -91,6 +91,19 @@ const profileDomains = [
   "GENERAL"
 ] as const;
 const workModes = ["ONSITE", "HYBRID", "REMOTE"] as const;
+const nicheOptions: Array<[string, string]> = [
+  ["REMOTE", "Remote"],
+  ["WEB3", "Web3"],
+  ["CLIMATE", "Climate"],
+  ["AI", "AI"],
+  ["FINTECH", "Fintech"],
+  ["HEALTHTECH", "Healthtech"],
+  ["CYBERSECURITY", "Security"],
+  ["EDTECH", "Edtech"],
+  ["GAMING", "Gaming"],
+  ["SPACE", "Space"],
+  ["OPEN_SOURCE", "Open source"]
+];
 const employmentTypes = ["FULL_TIME", "INTERNSHIP", "CONTRACT", "PART_TIME"] as const;
 const seniorityFilters = ["FRESHER", "ENTRY_LEVEL", "MID_LEVEL", "SENIOR"] as const;
 const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
@@ -109,6 +122,7 @@ type ProfileFormState = {
   preferredRoles: string;
   preferredLocations: string;
   preferredWorkModes: string[];
+  preferredNiches: string[];
   citizenshipCountry: string;
   includeInternationalRoles: boolean;
   skills: string;
@@ -149,6 +163,7 @@ const emptyProfileForm: ProfileFormState = {
   preferredRoles: "",
   preferredLocations: "",
   preferredWorkModes: [],
+  preferredNiches: [],
   citizenshipCountry: "India",
   includeInternationalRoles: false,
   skills: "",
@@ -338,7 +353,7 @@ export function App(): JSX.Element {
     const requestId = recommendationRequestRef.current + 1;
     recommendationRequestRef.current = requestId;
     const tab = activeTab;
-    const cacheKey = `${profileId}:${tab}`;
+    const cacheKey = `${profileId}:${tab}:${JSON.stringify(jobFilters)}`;
     const cached = feedCacheRef.current.get(cacheKey);
 
     if (cached === undefined) {
@@ -356,7 +371,7 @@ export function App(): JSX.Element {
     try {
       let next: { recommendations: Recommendation[]; stateRecords: JobStateRecord[]; nextOffset: number | null; total: number | null };
       if (tab === "ALL") {
-        const result = await listRecommendations(auth.accessToken, profileId);
+        const result = await listRecommendations(auth.accessToken, profileId, 0, 100, jobFilters);
         next = { recommendations: result.data, stateRecords: [], nextOffset: result.page.nextOffset, total: result.page.total };
       } else {
         next = { recommendations: [], stateRecords: await listJobStates(auth.accessToken, profileId, tab), nextOffset: null, total: null };
@@ -379,12 +394,12 @@ export function App(): JSX.Element {
     if (auth === null || selectedProfileId === null || nextOffset === null || isLoadingMore) return;
     setIsLoadingMore(true);
     try {
-      const result = await listRecommendations(auth.accessToken, selectedProfileId, nextOffset);
+      const result = await listRecommendations(auth.accessToken, selectedProfileId, nextOffset, 100, jobFilters);
       setRecommendations((current) => [...current, ...result.data]);
       setNextOffset(result.page.nextOffset);
       setTotalMatches(result.page.total);
       setVisibleLimit((current) => current + result.data.length);
-      feedCacheRef.current.delete(`${selectedProfileId}:${activeTab}`);
+      feedCacheRef.current.delete(`${selectedProfileId}:${activeTab}:${JSON.stringify(jobFilters)}`);
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not load more jobs");
     } finally {
@@ -501,6 +516,7 @@ export function App(): JSX.Element {
         preferredRoles: splitCsv(profileForm.preferredRoles),
         preferredLocations: splitCsv(profileForm.preferredLocations),
         preferredWorkModes: profileForm.preferredWorkModes,
+        preferredNiches: profileForm.preferredNiches,
         citizenshipCountry: profileForm.citizenshipCountry,
         includeInternationalRoles: profileForm.includeInternationalRoles,
         skills: splitCsv(profileForm.skills),
@@ -746,6 +762,14 @@ export function App(): JSX.Element {
     }
   }, [selectedProfileId, activeTab]);
 
+  // Filters are applied on the server so they cover every match, not only the
+  // pages already loaded. Debounced because the location box is free text.
+  useEffect(() => {
+    if (selectedProfileId === null || activeTab !== "ALL") return;
+    const timer = window.setTimeout(() => void refreshRecommendations(selectedProfileId), 300);
+    return () => window.clearTimeout(timer);
+  }, [jobFilters]);
+
   useEffect(() => {
     if (selectedProfile !== null && !isCreatingProfile) {
       setProfileForm(toProfileFormState(selectedProfile));
@@ -830,7 +854,7 @@ export function App(): JSX.Element {
             </div>
             <strong>RoleRadar</strong>
           </div>
-          <span>Career intelligence for targeted roles</span>
+          <span>Career intelligence for targeted roles · <a href="/boards">Browse niche boards</a></span>
         </nav>
         <section className="empty-state auth-loading">
           <RefreshCw size={28} aria-hidden="true" />
@@ -1139,6 +1163,23 @@ export function App(): JSX.Element {
                   />
                 </label>
               </div>
+              <div className="toggle-group" aria-label="Niches (only show jobs in these niches)">
+                {nicheOptions.map(([niche, label]) => (
+                  <label key={niche}>
+                    <input
+                      checked={profileForm.preferredNiches.includes(niche)}
+                      onChange={() =>
+                        setProfileForm((current) => ({
+                          ...current,
+                          preferredNiches: toggleString(current.preferredNiches, niche)
+                        }))
+                      }
+                      type="checkbox"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
               <div className="toggle-group" aria-label="Preferred work modes for new profile">
                 {workModes.map((mode) => (
                   <label key={mode}>
@@ -1366,6 +1407,23 @@ export function App(): JSX.Element {
                 </label>
               </div>
 
+              <div className="toggle-group" aria-label="Niches (only show jobs in these niches)">
+                {nicheOptions.map(([niche, label]) => (
+                  <label key={niche}>
+                    <input
+                      checked={profileForm.preferredNiches.includes(niche)}
+                      onChange={() =>
+                        setProfileForm((current) => ({
+                          ...current,
+                          preferredNiches: toggleString(current.preferredNiches, niche)
+                        }))
+                      }
+                      type="checkbox"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
               <div className="toggle-group" aria-label="Preferred work modes">
                 {workModes.map((mode) => (
                   <label key={mode}>
@@ -1822,6 +1880,9 @@ export function App(): JSX.Element {
                   {job.companyStage === "STARTUP" && <span>Startup</span>}
                   <span>{formatDomain(job.seniority)}</span>
                   <span>{formatDomain(job.workMode)}</span>
+                  {(job.niches ?? []).filter((niche) => niche !== "REMOTE").map((niche) => (
+                    <span key={niche}>{formatDomain(niche)}</span>
+                  ))}
                   {recommendation !== null && <span>{formatDomain(recommendation.eligibility)}</span>}
                   {state !== undefined && <span>{formatDomain(state)}</span>}
                 </div>
@@ -2032,6 +2093,7 @@ function toProfileFormState(profile: CareerProfile): ProfileFormState {
     preferredRoles: profile.preferredRoles.join(", "),
     preferredLocations: profile.preferredLocations.join(", "),
     preferredWorkModes: profile.preferredWorkModes,
+    preferredNiches: profile.preferredNiches ?? [],
     citizenshipCountry: profile.citizenshipCountry ?? "India",
     includeInternationalRoles: profile.includeInternationalRoles ?? false,
     skills: profile.skills.join(", "),
@@ -2048,6 +2110,7 @@ function buildProfileInput(form: ProfileFormState, fallbackName: string): Create
     preferredRoles: splitCsv(form.preferredRoles),
     preferredLocations: splitCsv(form.preferredLocations),
     preferredWorkModes: form.preferredWorkModes.length === 0 ? ["REMOTE", "HYBRID"] : form.preferredWorkModes,
+    preferredNiches: form.preferredNiches,
     citizenshipCountry: form.citizenshipCountry.trim() || "India",
     includeInternationalRoles: form.includeInternationalRoles,
     targetCompanies: [],

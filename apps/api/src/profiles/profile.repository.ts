@@ -154,6 +154,7 @@ function toCareerProfile(profile: NonNullable<PrismaCareerProfile>): CareerProfi
     preferredRoles: profile.preferredRoles,
     preferredLocations: profile.preferredLocations,
     preferredWorkModes: profile.preferredWorkModes,
+    preferredNiches: profile.preferredNiches,
     citizenshipCountry: profile.citizenshipCountry,
     includeInternationalRoles: profile.includeInternationalRoles,
     targetCompanies: profile.targetCompanies,

@@ -2,6 +2,7 @@ import type { NotificationRepository } from "../notifications/notification.repos
 import type { ProfileRepository } from "../profiles/profile.repository.js";
 import type { ProfileDiscoveryService } from "../discovery/profile-discovery.service.js";
 import type { JobRepository } from "../jobs/job.repository.js";
+import { matchesProfile } from "../recommendations/recommendation.service.js";
 import type { WatchCheckerService } from "../watch-checker/watch-checker.service.js";
 
 const staleJobWindowMs = 30 * 24 * 60 * 60 * 1000;
@@ -34,7 +35,9 @@ export class ScheduledDiscoveryService {
       notificationsCreated: 0
     };
 
+    const runStartedAt = new Date(now.getTime());
     const globalDiscovery = await this.profileDiscoveryService.discoverAllSources();
+    const newJobs = await this.jobRepository.findDiscoveredSince(runStartedAt);
     summary.created = globalDiscovery.created;
     summary.updated = globalDiscovery.updated;
     summary.failed = globalDiscovery.failed;
@@ -42,7 +45,9 @@ export class ScheduledDiscoveryService {
     for (const { userId, profile } of await this.profileRepository.findAllOwned()) {
       summary.profilesChecked += 1;
       const watchSummary = await this.watchCheckerService.checkDueProfileWatches(userId, profile.id, now);
-      const newProfileMatches = watchSummary.created;
+      // New jobs from the shared catalog count too, not only the user's own watches.
+      const catalogMatches = newJobs.filter((job) => matchesProfile(job, profile)).length;
+      const newProfileMatches = Math.max(watchSummary.created, catalogMatches);
       summary.created += watchSummary.created;
       summary.updated += watchSummary.updated;
       summary.failed += watchSummary.failed;

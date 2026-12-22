@@ -38,6 +38,7 @@ export class PlatformCareerPageFetcher implements CareerPageFetcher {
     const resilientFetcher = withRetry(withTimeout(externalFetcher, timeoutMs), defaultFetchAttempts, initialRetryDelayMs);
     const genericFetcher = new GenericCareerPageFetcher(resilientFetcher);
     this.adapters = [
+      new AdzunaAdapter(resilientFetcher),
       new GreenhouseAdapter(resilientFetcher),
       new LeverAdapter(resilientFetcher),
       new AshbyAdapter(resilientFetcher),
@@ -479,6 +480,113 @@ class GreenhouseAdapter implements CareerPlatformAdapter {
       );
     });
   }
+}
+
+// Adzuna is a licensed job-search API (not a company board). A "source" is one
+// search query, e.g. https://api.adzuna.com/v1/api/jobs/in/search?what=software%20engineer
+// Credentials come from ADZUNA_APP_ID / ADZUNA_APP_KEY; listings link to Adzuna's
+// redirect_url and must be shown with "Jobs by Adzuna" attribution.
+const adzunaPageSize = 50;
+const adzunaMaximumPages = 4;
+const adzunaMaxDaysOld = 30;
+
+class AdzunaAdapter implements CareerPlatformAdapter {
+  readonly name = "adzuna";
+
+  constructor(
+    private readonly fetcher: FetchLike,
+    private readonly credentials: () => { appId: string; appKey: string } | undefined = adzunaCredentialsFromEnv
+  ) {}
+
+  supports(watch: CompanyWatch): boolean {
+    try {
+      const url = new URL(watch.careersUrl);
+      return url.hostname === "api.adzuna.com" && /^\/v1\/api\/jobs\/[a-z]{2}\/search/.test(url.pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  async fetchJobs(watch: CompanyWatch): Promise<RawJobPostingInput[]> {
+    const credentials = this.credentials();
+    if (credentials === undefined) {
+      throw new Error("ADZUNA_APP_ID and ADZUNA_APP_KEY are not configured");
+    }
+
+    const source = new URL(watch.careersUrl);
+    const country = source.pathname.split("/")[4] ?? "in";
+    const jobs: RawJobPostingInput[] = [];
+
+    for (let page = 1; page <= adzunaMaximumPages; page += 1) {
+      const url = new URL(`https://api.adzuna.com/v1/api/jobs/${country}/search/${page}`);
+      for (const [key, value] of source.searchParams) url.searchParams.set(key, value);
+      url.searchParams.set("app_id", credentials.appId);
+      url.searchParams.set("app_key", credentials.appKey);
+      url.searchParams.set("results_per_page", String(adzunaPageSize));
+      url.searchParams.set("max_days_old", String(adzunaMaxDaysOld));
+      url.searchParams.set("sort_by", "date");
+
+      const response = await this.fetcher(url.toString(), { headers: { accept: "application/json" } });
+      if (!response.ok) {
+        // Never echo the URL: it carries the API key.
+        throw new Error(`Adzuna returned ${response.status}`);
+      }
+
+      const body = await readBoundedJsonResponse<{ results?: AdzunaResult[] }>(response, "Adzuna");
+      const results = body.results ?? [];
+      for (const result of results) {
+        const job = adzunaToRawJob(result, country);
+        if (job !== undefined) jobs.push(job);
+      }
+      if (results.length < adzunaPageSize) break;
+    }
+
+    return jobs;
+  }
+}
+
+interface AdzunaResult {
+  title?: string;
+  description?: string;
+  redirect_url?: string;
+  created?: string;
+  contract_time?: string;
+  contract_type?: string;
+  company?: { display_name?: string };
+  location?: { display_name?: string; area?: string[] };
+}
+
+export function adzunaCredentialsFromEnv(): { appId: string; appKey: string } | undefined {
+  const appId = process.env.ADZUNA_APP_ID?.trim();
+  const appKey = process.env.ADZUNA_APP_KEY?.trim();
+  return appId && appKey ? { appId, appKey } : undefined;
+}
+
+export function adzunaToRawJob(result: AdzunaResult, country: string): RawJobPostingInput | undefined {
+  const title = result.title?.trim();
+  const url = result.redirect_url?.trim();
+  const company = result.company?.display_name?.trim();
+  if (!title || !url || !company) return undefined;
+
+  const locationName = result.location?.display_name?.trim();
+  const countryName = country === "in" ? "India" : undefined;
+  const locations = locationName
+    ? [countryName !== undefined && !locationName.toLowerCase().includes(countryName.toLowerCase()) ? `${locationName}, ${countryName}` : locationName]
+    : [];
+
+  const raw: RawJobPostingInput = {
+    companyName: company,
+    title,
+    description: textFromHtml(result.description ?? ""),
+    sourceUrl: url,
+    applyUrl: url,
+    locations
+  };
+  if (result.created !== undefined && !Number.isNaN(Date.parse(result.created))) raw.publishedAt = new Date(result.created);
+  if (result.contract_time === "full_time") raw.employmentType = "FULL_TIME";
+  else if (result.contract_time === "part_time") raw.employmentType = "PART_TIME";
+  if (result.contract_type === "contract") raw.employmentType = "CONTRACT";
+  return raw;
 }
 
 class LeverAdapter implements CareerPlatformAdapter {

@@ -1,4 +1,4 @@
-import { buildRecommendation, type CanonicalJob, type CareerProfile } from "@roleradar/domain";
+import { buildRecommendation, classifyJobNiches, type CanonicalJob, type CareerProfile } from "@roleradar/domain";
 
 import type { CompanyWatch } from "../company-watches/company-watch.types.js";
 import { normalizeRawJobPosting } from "../ingestion/job-normalizer.js";
@@ -8,6 +8,7 @@ import { isStrictProfileMatch } from "../recommendations/recommendation.service.
 import { HttpError } from "../shared/http-error.js";
 import type { CareerPageFetcher } from "../watch-checker/career-page-fetcher.js";
 import type { DiscoverySourceRepository } from "./discovery-source.repository.js";
+import { nicheHintsFor } from "./niche-sources.js";
 import { defaultDiscoverySources, type DiscoverySource } from "./source-registry.js";
 
 export interface ProfileDiscoverySummary {
@@ -61,6 +62,10 @@ export interface GlobalDiscoverySummary {
 // hundreds of full job descriptions, so only a few boards run at once and
 // nothing but counters is retained between postings.
 const sourceConcurrency = 2;
+
+// Workday scans are capped to the newest postings and HTML pages are only
+// partially parsed, so absence from them proves nothing about a posting.
+const snapshotUnreliableProviders = new Set(["WORKDAY", "HTML", "ADZUNA"]);
 
 export class ProfileDiscoveryService {
   constructor(
@@ -163,6 +168,7 @@ export class ProfileDiscoveryService {
       failedPostings: 0
     };
     const jobs: DiscoveredJob[] = [];
+    const seenJobIds = new Set<string>();
 
     try {
       const rawJobs = await this.careerPageFetcher.fetchJobs(toCompanyWatch(source));
@@ -172,7 +178,9 @@ export class ProfileDiscoveryService {
         try {
           const normalizedJob = normalizeRawJobPosting(rawJob);
           if (source.stage !== undefined) normalizedJob.companyStage = source.stage;
+          normalizedJob.niches = classifyJobNiches(normalizedJob, nicheHintsFor(source));
           const persisted = await this.jobRepository.upsertBySourceUrl(normalizedJob);
+          seenJobIds.add(persisted.job.id);
           result.normalized += 1;
           result.stored += 1;
           if (persisted.created) result.created += 1;
@@ -192,6 +200,27 @@ export class ProfileDiscoveryService {
       console.error(
         `[discovery] source=${source.id} provider=${source.provider} status=failed error=${result.error}`
       );
+    }
+
+    try {
+      const complete =
+        !result.failed &&
+        result.failedPostings === 0 &&
+        result.fetched > 0 &&
+        !snapshotUnreliableProviders.has(source.provider);
+      const snapshot = await this.jobRepository.syncSourceSnapshot({
+        sourceId: source.id,
+        seenJobIds: [...seenJobIds],
+        complete,
+        now: new Date()
+      });
+      if (snapshot.skippedMassExpiry) {
+        console.warn(`[discovery] source=${source.id} skipped expiring removed jobs: too many missing at once`);
+      } else if (snapshot.expired > 0) {
+        console.info(`[discovery] source=${source.id} expired ${snapshot.expired} removed job(s)`);
+      }
+    } catch (error) {
+      console.error(`[discovery] source=${source.id} snapshot sync failed: ${error instanceof Error ? error.message : error}`);
     }
 
     await this.sourceRepository.recordRun(source.id, startedAt, new Date(), {

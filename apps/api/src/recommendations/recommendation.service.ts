@@ -18,6 +18,32 @@ export interface JobRecommendation extends RecommendationExplanation {
   state?: JobStateValue;
 }
 
+export interface FeedFilters {
+  location?: string | undefined;
+  domain?: string | undefined;
+  seniority?: string | undefined;
+  workMode?: string | undefined;
+  companyType?: string | undefined;
+}
+
+export function matchesFeedFilters(job: CanonicalJob, filters: FeedFilters): boolean {
+  const location = filters.location?.trim().toLowerCase() ?? "";
+  const matchesLocation =
+    location.length === 0 ||
+    job.locations.some((value) => value.toLowerCase().includes(location)) ||
+    (job.workMode === "REMOTE" && "remote".includes(location));
+
+  return (
+    matchesLocation &&
+    (filters.domain === undefined || filters.domain === "" || (job.domains as string[]).includes(filters.domain)) &&
+    (filters.seniority === undefined || filters.seniority === "" || job.seniority === filters.seniority) &&
+    (filters.workMode === undefined || filters.workMode === "" || job.workMode === filters.workMode) &&
+    (filters.companyType === undefined ||
+      filters.companyType === "" ||
+      (filters.companyType === "STARTUP" ? job.companyStage === "STARTUP" : job.companyStage !== "STARTUP"))
+  );
+}
+
 export interface RecommendationPage {
   data: JobRecommendation[];
   page: { total: number; offset: number; limit: number; nextOffset: number | null };
@@ -50,7 +76,7 @@ export class RecommendationService {
   async listRecommendations(
     userId: string,
     profileId: string,
-    options: { offset?: number; limit?: number } = {}
+    options: { offset?: number; limit?: number; filters?: FeedFilters } = {}
   ): Promise<RecommendationPage> {
     const profile = await this.profileRepository.findById(userId, profileId);
     if (profile === null) {
@@ -70,6 +96,7 @@ export class RecommendationService {
     for (const recommendation of ranked) {
       const state = stateByJobId.get(recommendation.job.id);
       if (state === "HIDDEN") continue;
+      if (options.filters !== undefined && !matchesFeedFilters(recommendation.job, options.filters)) continue;
       visible.push(state === undefined ? recommendation : { ...recommendation, state });
     }
 
@@ -118,6 +145,11 @@ export class RecommendationService {
 
     return diversifyByCompany(ranked);
   }
+}
+
+/** True when the job passes every hard rule for the profile (same gate as the feed). */
+export function matchesProfile(job: CanonicalJob, profile: CareerProfile): boolean {
+  return buildRecommendation(job, profile).eligibility !== "INELIGIBLE" && isStrictProfileMatch(job, profile);
 }
 
 export function isStrictProfileMatch(job: CanonicalJob, profile: CareerProfile): boolean {

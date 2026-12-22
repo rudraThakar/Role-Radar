@@ -1,4 +1,4 @@
-import { buildJobFingerprint, canonicalizeJobUrl, homeCountryKeys, jobCountries, type CanonicalJob, type CareerProfile, type ProfileDomain } from "@roleradar/domain";
+import { buildJobFingerprint, canonicalizeJobUrl, homeCountryKeys, jobCountries, type CanonicalJob, type CareerProfile, type ProfileDomain, type WorkMode } from "@roleradar/domain";
 import type { Prisma, ProfileDomain as PrismaProfileDomain, PrismaClient } from "@prisma/client";
 
 import type { CreateJobInput } from "./job.dto.js";
@@ -8,15 +8,49 @@ export interface JobRepository {
   findByDomain(domain: ProfileDomain): Promise<CanonicalJob[]>;
   /** Narrows by cheap hard constraints; exact eligibility is still decided by the domain layer. */
   findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]>;
+  /** Jobs first stored at or after `since` and not expired; used for new-match alerts. */
+  findDiscoveredSince(since: Date): Promise<CanonicalJob[]>;
+  searchPublic(query: PublicJobQuery): Promise<{ jobs: CanonicalJob[]; total: number }>;
+  countByNiche(): Promise<Map<string, number>>;
   findById(jobId: string): Promise<CanonicalJob | null>;
   create(input: CreateJobInput): Promise<CanonicalJob>;
   upsertBySourceUrl(input: CreateJobInput): Promise<{ job: CanonicalJob; created: boolean }>;
   expireStale(cutoff: Date, expiredAt: Date): Promise<number>;
+  /**
+   * Records which source each job was seen on and, when the scan was complete,
+   * expires that source's jobs that vanished from its board. Refuses to expire
+   * when most of the board disappears at once (likely a provider glitch).
+   */
+  syncSourceSnapshot(input: SourceSnapshot): Promise<{ expired: number; skippedMassExpiry: boolean }>;
+}
+
+export interface PublicJobQuery {
+  niche?: string;
+  text?: string;
+  workMode?: WorkMode;
+  country?: string;
+  offset: number;
+  limit: number;
+}
+
+export interface SourceSnapshot {
+  sourceId: string;
+  seenJobIds: string[];
+  complete: boolean;
+  now: Date;
+}
+
+const massExpiryMinimumJobs = 10;
+const massExpiryMaxFraction = 0.5;
+
+export function isMassExpiry(previouslyActive: number, missing: number): boolean {
+  return previouslyActive >= massExpiryMinimumJobs && missing > previouslyActive * massExpiryMaxFraction;
 }
 
 export class InMemoryJobRepository implements JobRepository {
   private readonly jobs = new Map<string, CanonicalJob>();
   private readonly lastSeenAt = new Map<string, Date>();
+  private readonly sourceByJobId = new Map<string, string>();
 
   async findAll(): Promise<CanonicalJob[]> {
     const now = Date.now();
@@ -29,6 +63,29 @@ export class InMemoryJobRepository implements JobRepository {
 
   async findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]> {
     return profile.domain === "GENERAL" ? this.findAll() : this.findByDomain(profile.domain);
+  }
+
+  async findDiscoveredSince(since: Date): Promise<CanonicalJob[]> {
+    return (await this.findAll()).filter((job) => job.discoveredAt >= since);
+  }
+
+  async searchPublic(query: PublicJobQuery): Promise<{ jobs: CanonicalJob[]; total: number }> {
+    const text = query.text?.toLowerCase();
+    const matches = (await this.findAll())
+      .filter((job) => query.niche === undefined || (job.niches ?? []).includes(query.niche))
+      .filter((job) => query.workMode === undefined || job.workMode === query.workMode)
+      .filter((job) => query.country === undefined || jobCountries(job).includes(query.country))
+      .filter((job) => text === undefined || `${job.title} ${job.companyName}`.toLowerCase().includes(text))
+      .sort((left, right) => right.discoveredAt.getTime() - left.discoveredAt.getTime());
+    return { jobs: matches.slice(query.offset, query.offset + query.limit), total: matches.length };
+  }
+
+  async countByNiche(): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    for (const job of await this.findAll()) {
+      for (const niche of job.niches ?? []) counts.set(niche, (counts.get(niche) ?? 0) + 1);
+    }
+    return counts;
   }
 
   async findById(jobId: string): Promise<CanonicalJob | null> {
@@ -66,6 +123,20 @@ export class InMemoryJobRepository implements JobRepository {
     this.jobs.set(updatedJob.id, updatedJob);
     this.lastSeenAt.set(updatedJob.id, new Date());
     return { job: updatedJob, created: false };
+  }
+
+  async syncSourceSnapshot(input: SourceSnapshot): Promise<{ expired: number; skippedMassExpiry: boolean }> {
+    const seen = new Set(input.seenJobIds);
+    for (const jobId of seen) this.sourceByJobId.set(jobId, input.sourceId);
+    if (!input.complete) return { expired: 0, skippedMassExpiry: false };
+
+    const active = [...this.jobs.values()].filter(
+      (job) => this.sourceByJobId.get(job.id) === input.sourceId && job.expiresAt === undefined
+    );
+    const missing = active.filter((job) => !seen.has(job.id));
+    if (isMassExpiry(active.length, missing.length)) return { expired: 0, skippedMassExpiry: true };
+    for (const job of missing) this.jobs.set(job.id, { ...job, expiresAt: input.now });
+    return { expired: missing.length, skippedMassExpiry: false };
   }
 
   async expireStale(cutoff: Date, expiredAt: Date): Promise<number> {
@@ -113,6 +184,56 @@ export class PrismaJobRepository implements JobRepository {
     });
 
     return jobs.map(toCanonicalJob).filter((job) => isLikelyRealJobSourceUrl(job.sourceUrl));
+  }
+
+  async findDiscoveredSince(since: Date): Promise<CanonicalJob[]> {
+    const jobs = await this.prisma.job.findMany({
+      where: {
+        discoveredAt: { gte: since },
+        AND: [
+          { sourceUrl: { not: { startsWith: "https://jobs.example.local/" } } },
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }
+        ]
+      },
+      orderBy: { discoveredAt: "desc" },
+      take: 5000
+    });
+    return jobs.map(toCanonicalJob).filter((job) => isLikelyRealJobSourceUrl(job.sourceUrl));
+  }
+
+  async searchPublic(query: PublicJobQuery): Promise<{ jobs: CanonicalJob[]; total: number }> {
+    const and: Prisma.JobWhereInput[] = [
+      { sourceUrl: { not: { startsWith: "https://jobs.example.local/" } } },
+      { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }
+    ];
+    if (query.niche !== undefined) and.push({ niches: { has: query.niche } });
+    if (query.workMode !== undefined) and.push({ workMode: query.workMode });
+    if (query.country !== undefined) and.push({ countries: { has: query.country } });
+    if (query.text !== undefined) {
+      and.push({
+        OR: [
+          { title: { contains: query.text, mode: "insensitive" } },
+          { companyName: { contains: query.text, mode: "insensitive" } }
+        ]
+      });
+    }
+    const where: Prisma.JobWhereInput = { AND: and };
+    const [rows, total] = await Promise.all([
+      this.prisma.job.findMany({ where, orderBy: { discoveredAt: "desc" }, skip: query.offset, take: query.limit }),
+      this.prisma.job.count({ where })
+    ]);
+    return { jobs: rows.map(toCanonicalJob), total };
+  }
+
+  async countByNiche(): Promise<Map<string, number>> {
+    const rows = await this.prisma.$queryRaw<Array<{ niche: string; count: bigint }>>`
+      SELECT n AS niche, COUNT(*)::bigint AS count
+      FROM "Job", UNNEST("niches") AS n
+      WHERE ("expiresAt" IS NULL OR "expiresAt" > NOW())
+        AND "sourceUrl" NOT LIKE 'https://jobs.example.local/%'
+      GROUP BY n
+    `;
+    return new Map(rows.map((row) => [row.niche, Number(row.count)]));
   }
 
   async findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]> {
@@ -189,6 +310,23 @@ export class PrismaJobRepository implements JobRepository {
     return { job: toCanonicalJob(job), created: false };
   }
 
+  async syncSourceSnapshot(input: SourceSnapshot): Promise<{ expired: number; skippedMassExpiry: boolean }> {
+    if (input.seenJobIds.length > 0) {
+      await this.prisma.job.updateMany({ where: { id: { in: input.seenJobIds } }, data: { sourceId: input.sourceId } });
+    }
+    if (!input.complete) return { expired: 0, skippedMassExpiry: false };
+
+    const activeWhere = { sourceId: input.sourceId, expiresAt: null };
+    const previouslyActive = await this.prisma.job.count({ where: activeWhere });
+    const missingWhere = { ...activeWhere, id: { notIn: input.seenJobIds } };
+    const missing = await this.prisma.job.count({ where: missingWhere });
+    if (missing === 0) return { expired: 0, skippedMassExpiry: false };
+    if (isMassExpiry(previouslyActive, missing)) return { expired: 0, skippedMassExpiry: true };
+
+    const result = await this.prisma.job.updateMany({ where: missingWhere, data: { expiresAt: input.now } });
+    return { expired: result.count, skippedMassExpiry: false };
+  }
+
   async expireStale(cutoff: Date, expiredAt: Date): Promise<number> {
     const result = await this.prisma.job.updateMany({
       where: {
@@ -219,6 +357,9 @@ export function buildCandidateWhere(profile: CareerProfile): Prisma.JobWhereInpu
     and.push({
       OR: [{ countries: { hasSome: homeCountryKeys(profile.citizenshipCountry ?? "India") } }, { countries: { isEmpty: true } }]
     });
+  }
+  if (profile.preferredNiches !== undefined && profile.preferredNiches.length > 0) {
+    and.push({ niches: { hasSome: profile.preferredNiches } });
   }
   if (profile.experienceMonths < 48) {
     and.push({ seniority: { not: "SENIOR" } });
@@ -256,6 +397,8 @@ function mergeJob(existing: CanonicalJob, incoming: CreateJobInput): CanonicalJo
     // Classification and experience come from the latest posting text so
     // improved rules replace stale values instead of accumulating them.
     domains: incoming.domains,
+    // Niches are recomputed from the latest posting (and its source), so they replace rather than accumulate.
+    niches: incoming.niches ?? existing.niches ?? [],
     skills: unique([...existing.skills, ...incoming.skills]),
     locations: unique([...existing.locations, ...incoming.locations]),
     sourceUrl: useIncomingUrl ? incoming.sourceUrl : existing.sourceUrl,
@@ -289,10 +432,12 @@ function toPrismaJobWriteInput(input: CreateJobInput): Omit<CreateJobInput, "dom
   domains: PrismaProfileDomain[];
   eligibleGraduationYears: number[];
   countries: string[];
+  niches: string[];
 } {
   return {
     ...input,
     countries: jobCountries(input),
+    niches: input.niches ?? [],
     // Prisma's generated enum is refreshed by `db:generate` after migrations.
     // Keep this cast at the persistence boundary so the domain package remains
     // the single source of truth for supported profile domains.
@@ -313,6 +458,7 @@ function toCanonicalJob(job: NonNullable<PrismaJob>): CanonicalJob {
     employmentType: job.employmentType,
     seniority: job.seniority,
     domains: job.domains,
+    niches: job.niches,
     skills: job.skills,
     locations: job.locations,
     workMode: job.workMode,
@@ -347,6 +493,7 @@ export function isLikelyRealJobSourceUrl(sourceUrl: string): boolean {
     if (hostname === "jobs.ashbyhq.com") return pathname.split("/").filter(Boolean).length >= 2;
     if (hostname === "apply.workable.com") return /^\/j\/[^/]+/.test(pathname);
     if (hostname === "jobs.smartrecruiters.com") return pathname.split("/").filter(Boolean).length >= 2;
+    if (/^(www\.)?adzuna\.[a-z.]+$/.test(hostname)) return /^\/(land\/ad|details)\/[^/]+/.test(pathname);
     if (hostname === "careers.amd.com") return /^\/careers-home\/jobs\/\d+/.test(pathname) || /^\/jobs\/\d+/.test(pathname);
 
     return /\/job(s)?\/[^/?#]+/.test(pathname);

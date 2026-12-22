@@ -90,6 +90,16 @@ export function evaluateEligibility(job: CanonicalJob, profile: CareerProfile): 
     });
   }
 
+  if (profile.preferredNiches !== undefined && profile.preferredNiches.length > 0) {
+    const jobNicheList = job.niches ?? [];
+    if (!profile.preferredNiches.some((niche) => jobNicheList.includes(niche))) {
+      return ineligible("Job is outside this profile's preferred niches", {
+        jobNiches: jobNicheList,
+        preferredNiches: profile.preferredNiches
+      });
+    }
+  }
+
   if (!profile.includeInternationalRoles) {
     const homeCountry = profile.citizenshipCountry ?? "India";
     const authorization = assessWorkAuthorization(job, homeCountry);

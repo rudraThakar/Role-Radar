@@ -143,3 +143,63 @@ describe("scheduled discovery service", () => {
     assert.equal(notifications[0]?.jobCount, 1);
   });
 });
+
+describe("catalog match alerts", () => {
+  it("notifies only profiles that match newly discovered catalog jobs", async () => {
+    const profileRepository = new InMemoryProfileRepository();
+    const notificationRepository = new InMemoryNotificationRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const base = {
+      experienceMonths: 0,
+      preferredLocations: ["Bengaluru"],
+      preferredWorkModes: [] as never[],
+      targetCompanies: [],
+      excludedCompanies: [],
+      includedKeywords: [],
+      excludedKeywords: [],
+      skills: [],
+      seeksEmploymentTypes: [] as never[]
+    };
+    const software = await profileRepository.create("user_1", { ...base, name: "Backend", domain: "SOFTWARE", preferredRoles: ["Backend Engineer"] });
+    await profileRepository.create("user_2", { ...base, name: "Mechanical", domain: "MECHANICAL", preferredRoles: ["Mechanical Engineer"] });
+
+    const service = new ScheduledDiscoveryService(
+      profileRepository,
+      {
+        async checkDueProfileWatches() {
+          return { checked: 0, skipped: 0, created: 0, updated: 0, failed: 0, jobs: [] };
+        }
+      } as unknown as WatchCheckerService,
+      {
+        async discoverAllSources() {
+          await jobRepository.create({
+            companyName: "ExampleCo",
+            title: "Backend Engineer",
+            normalizedTitle: "backend engineer",
+            description: "Node.js services.",
+            employmentType: "FULL_TIME",
+            seniority: "ENTRY_LEVEL",
+            domains: ["SOFTWARE"],
+            skills: [],
+            locations: ["Bengaluru, India"],
+            workMode: "ONSITE",
+            sourceUrl: "https://boards.greenhouse.io/exampleco/jobs/1",
+            applyUrl: "https://boards.greenhouse.io/exampleco/jobs/1",
+            discoveredAt: new Date()
+          });
+          return { checked: 1, created: 1, updated: 0, failed: 0, jobs: [], sources: [] };
+        }
+      } as unknown as ProfileDiscoveryService,
+      notificationRepository,
+      jobRepository
+    );
+
+    const summary = await service.run(new Date(Date.now() - 1_000));
+
+    assert.equal(summary.notificationsCreated, 1);
+    const notifications = await notificationRepository.listForUser("user_1");
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0]?.profileId, software.id);
+    assert.equal((await notificationRepository.listForUser("user_2")).length, 0);
+  });
+});

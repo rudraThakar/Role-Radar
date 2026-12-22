@@ -91,6 +91,19 @@ export function createSafeExternalFetch(
   };
 }
 
+// Node 20+ may call lookup with `all: true` (autoSelectFamily) and then expects
+// an array of addresses; answering with a bare string fails every request with
+// "Invalid IP address: undefined".
+export function pinnedLookup(address: ResolvedAddress): NonNullable<RequestOptions["lookup"]> {
+  return (_hostname, lookupOptions, callback) => {
+    if (typeof lookupOptions === "object" && lookupOptions !== null && lookupOptions.all === true) {
+      (callback as unknown as (error: null, addresses: ResolvedAddress[]) => void)(null, [address]);
+      return;
+    }
+    callback(null, address.address, address.family);
+  };
+}
+
 function fetchPinned(target: SafeExternalTarget, init: RequestInit): Promise<Response> {
   return new Promise((resolve, reject) => {
     const headers = new Headers(init.headers);
@@ -98,7 +111,7 @@ function fetchPinned(target: SafeExternalTarget, init: RequestInit): Promise<Res
     const options: RequestOptions = {
       method: init.method ?? "GET",
       headers: Object.fromEntries(headers.entries()),
-      lookup: (_hostname, _options, callback) => callback(null, target.address.address, target.address.family)
+      lookup: pinnedLookup(target.address)
     };
     if (init.signal !== undefined && init.signal !== null) options.signal = init.signal;
 
