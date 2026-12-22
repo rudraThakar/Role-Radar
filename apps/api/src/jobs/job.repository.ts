@@ -12,11 +12,32 @@ export interface JobRepository {
   create(input: CreateJobInput): Promise<CanonicalJob>;
   upsertBySourceUrl(input: CreateJobInput): Promise<{ job: CanonicalJob; created: boolean }>;
   expireStale(cutoff: Date, expiredAt: Date): Promise<number>;
+  /**
+   * Records which source each job was seen on and, when the scan was complete,
+   * expires that source's jobs that vanished from its board. Refuses to expire
+   * when most of the board disappears at once (likely a provider glitch).
+   */
+  syncSourceSnapshot(input: SourceSnapshot): Promise<{ expired: number; skippedMassExpiry: boolean }>;
+}
+
+export interface SourceSnapshot {
+  sourceId: string;
+  seenJobIds: string[];
+  complete: boolean;
+  now: Date;
+}
+
+const massExpiryMinimumJobs = 10;
+const massExpiryMaxFraction = 0.5;
+
+export function isMassExpiry(previouslyActive: number, missing: number): boolean {
+  return previouslyActive >= massExpiryMinimumJobs && missing > previouslyActive * massExpiryMaxFraction;
 }
 
 export class InMemoryJobRepository implements JobRepository {
   private readonly jobs = new Map<string, CanonicalJob>();
   private readonly lastSeenAt = new Map<string, Date>();
+  private readonly sourceByJobId = new Map<string, string>();
 
   async findAll(): Promise<CanonicalJob[]> {
     const now = Date.now();
@@ -66,6 +87,20 @@ export class InMemoryJobRepository implements JobRepository {
     this.jobs.set(updatedJob.id, updatedJob);
     this.lastSeenAt.set(updatedJob.id, new Date());
     return { job: updatedJob, created: false };
+  }
+
+  async syncSourceSnapshot(input: SourceSnapshot): Promise<{ expired: number; skippedMassExpiry: boolean }> {
+    const seen = new Set(input.seenJobIds);
+    for (const jobId of seen) this.sourceByJobId.set(jobId, input.sourceId);
+    if (!input.complete) return { expired: 0, skippedMassExpiry: false };
+
+    const active = [...this.jobs.values()].filter(
+      (job) => this.sourceByJobId.get(job.id) === input.sourceId && job.expiresAt === undefined
+    );
+    const missing = active.filter((job) => !seen.has(job.id));
+    if (isMassExpiry(active.length, missing.length)) return { expired: 0, skippedMassExpiry: true };
+    for (const job of missing) this.jobs.set(job.id, { ...job, expiresAt: input.now });
+    return { expired: missing.length, skippedMassExpiry: false };
   }
 
   async expireStale(cutoff: Date, expiredAt: Date): Promise<number> {
@@ -187,6 +222,23 @@ export class PrismaJobRepository implements JobRepository {
     });
 
     return { job: toCanonicalJob(job), created: false };
+  }
+
+  async syncSourceSnapshot(input: SourceSnapshot): Promise<{ expired: number; skippedMassExpiry: boolean }> {
+    if (input.seenJobIds.length > 0) {
+      await this.prisma.job.updateMany({ where: { id: { in: input.seenJobIds } }, data: { sourceId: input.sourceId } });
+    }
+    if (!input.complete) return { expired: 0, skippedMassExpiry: false };
+
+    const activeWhere = { sourceId: input.sourceId, expiresAt: null };
+    const previouslyActive = await this.prisma.job.count({ where: activeWhere });
+    const missingWhere = { ...activeWhere, id: { notIn: input.seenJobIds } };
+    const missing = await this.prisma.job.count({ where: missingWhere });
+    if (missing === 0) return { expired: 0, skippedMassExpiry: false };
+    if (isMassExpiry(previouslyActive, missing)) return { expired: 0, skippedMassExpiry: true };
+
+    const result = await this.prisma.job.updateMany({ where: missingWhere, data: { expiresAt: input.now } });
+    return { expired: result.count, skippedMassExpiry: false };
   }
 
   async expireStale(cutoff: Date, expiredAt: Date): Promise<number> {

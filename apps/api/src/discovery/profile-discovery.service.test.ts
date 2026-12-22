@@ -219,4 +219,50 @@ describe("profile discovery service", () => {
     assert.equal(maximumActiveRequests <= 2, true);
     assert.deepEqual(summary.sources.map((result) => result.sourceId), sources.map((candidate) => candidate.id));
   });
+
+  describe("removed postings", () => {
+    const board = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        companyName: "ExampleCo",
+        title: `Backend Engineer ${index}`,
+        description: "Backend role using Node.js in Bengaluru.",
+        sourceUrl: `https://boards.greenhouse.io/exampleco/jobs/${index + 1}`,
+        locations: ["Bengaluru"]
+      }));
+
+    async function scan(jobRepository: InMemoryJobRepository, count: number): Promise<void> {
+      const service = new ProfileDiscoveryService(
+        new InMemoryProfileRepository(),
+        jobRepository,
+        { async fetchJobs() { return board(count); } },
+        new InMemoryDiscoverySourceRepository([source]),
+        []
+      );
+      await service.discoverSourceById(source.id);
+    }
+
+    it("expires a posting that disappeared from a complete scan", async () => {
+      const jobRepository = new InMemoryJobRepository();
+      await scan(jobRepository, 4);
+      await scan(jobRepository, 3);
+
+      assert.equal((await jobRepository.findAll()).length, 3);
+    });
+
+    it("keeps everything when most of a large board vanishes at once", async () => {
+      const jobRepository = new InMemoryJobRepository();
+      await scan(jobRepository, 20);
+      await scan(jobRepository, 2);
+
+      assert.equal((await jobRepository.findAll()).length, 20);
+    });
+
+    it("never expires on an empty scan", async () => {
+      const jobRepository = new InMemoryJobRepository();
+      await scan(jobRepository, 3);
+      await scan(jobRepository, 0);
+
+      assert.equal((await jobRepository.findAll()).length, 3);
+    });
+  });
 });

@@ -116,6 +116,7 @@ model Job {
   eligibleGraduationYears Int[]
   locations               String[]
   countries               String[]
+  sourceId                String?
   workMode                WorkMode
   salaryMin               Int?
   salaryMax               Int?
@@ -139,6 +140,7 @@ model Job {
   @@index([locations], type: Gin, map: "Job_locations_gin_idx")
   @@index([countries], type: Gin, map: "Job_countries_gin_idx")
   @@index([expiresAt])
+  @@index([sourceId])
   @@index([minimumExperienceMonths])
   @@index([normalizedTitle, companyName])
 }

@@ -50,3 +50,7 @@ Do not add a connector merely because an undocumented endpoint can be reverse-en
 6. Inspect `JobDiscoveryRun` for fetched, normalized, created, updated, failed, and error counts.
 
 The current bootstrap catalog is a useful starting point, not a claim of complete internet-wide coverage. Truly broad coverage will require a permitted aggregator or commercial feed in addition to company-scoped ATS boards.
+
+## Removed postings
+
+Each job records the `sourceId` that last saw it. After a complete scan of a Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Eightfold or Oracle HCM board, jobs from that source that are no longer listed are expired immediately, so users do not see closed roles. Workday and HTML sources are excluded because their scans are partial. Nothing is expired when the scan had failures, returned zero jobs, or would remove more than half of a board of 10+ jobs at once (logged as a provider glitch). The 30-day staleness expiry remains as a fallback.

@@ -62,6 +62,10 @@ export interface GlobalDiscoverySummary {
 // nothing but counters is retained between postings.
 const sourceConcurrency = 2;
 
+// Workday scans are capped to the newest postings and HTML pages are only
+// partially parsed, so absence from them proves nothing about a posting.
+const snapshotUnreliableProviders = new Set(["WORKDAY", "HTML"]);
+
 export class ProfileDiscoveryService {
   constructor(
     private readonly profileRepository: ProfileRepository,
@@ -163,6 +167,7 @@ export class ProfileDiscoveryService {
       failedPostings: 0
     };
     const jobs: DiscoveredJob[] = [];
+    const seenJobIds = new Set<string>();
 
     try {
       const rawJobs = await this.careerPageFetcher.fetchJobs(toCompanyWatch(source));
@@ -173,6 +178,7 @@ export class ProfileDiscoveryService {
           const normalizedJob = normalizeRawJobPosting(rawJob);
           if (source.stage !== undefined) normalizedJob.companyStage = source.stage;
           const persisted = await this.jobRepository.upsertBySourceUrl(normalizedJob);
+          seenJobIds.add(persisted.job.id);
           result.normalized += 1;
           result.stored += 1;
           if (persisted.created) result.created += 1;
@@ -192,6 +198,27 @@ export class ProfileDiscoveryService {
       console.error(
         `[discovery] source=${source.id} provider=${source.provider} status=failed error=${result.error}`
       );
+    }
+
+    try {
+      const complete =
+        !result.failed &&
+        result.failedPostings === 0 &&
+        result.fetched > 0 &&
+        !snapshotUnreliableProviders.has(source.provider);
+      const snapshot = await this.jobRepository.syncSourceSnapshot({
+        sourceId: source.id,
+        seenJobIds: [...seenJobIds],
+        complete,
+        now: new Date()
+      });
+      if (snapshot.skippedMassExpiry) {
+        console.warn(`[discovery] source=${source.id} skipped expiring removed jobs: too many missing at once`);
+      } else if (snapshot.expired > 0) {
+        console.info(`[discovery] source=${source.id} expired ${snapshot.expired} removed job(s)`);
+      }
+    } catch (error) {
+      console.error(`[discovery] source=${source.id} snapshot sync failed: ${error instanceof Error ? error.message : error}`);
     }
 
     await this.sourceRepository.recordRun(source.id, startedAt, new Date(), {
