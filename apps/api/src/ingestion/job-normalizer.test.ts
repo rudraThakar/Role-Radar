@@ -40,6 +40,9 @@ describe("normalizeRawJobPosting seniority", () => {
     assert.notEqual(normalizeRawJobPosting({ ...base, title: "Product Manager" }).seniority, "SENIOR");
     assert.equal(normalizeRawJobPosting({ ...base, title: "Software Engineer III" }).seniority, "SENIOR");
     assert.equal(normalizeRawJobPosting({ ...base, title: "Software Engineer II" }).seniority, "MID_LEVEL");
+    assert.equal(normalizeRawJobPosting({ ...base, title: "Software Development Engineer III DevOps" }).seniority, "SENIOR");
+    assert.equal(normalizeRawJobPosting({ ...base, title: "SDE IV (ML Engineering)" }).seniority, "SENIOR");
+    assert.equal(normalizeRawJobPosting({ ...base, title: "Software Engineer II - Payments" }).seniority, "MID_LEVEL");
   });
 
   it("does not invent a level when nothing indicates one", () => {

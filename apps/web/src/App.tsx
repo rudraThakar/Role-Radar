@@ -854,7 +854,7 @@ export function App(): JSX.Element {
             </div>
             <strong>RoleRadar</strong>
           </div>
-          <span>Career intelligence for targeted roles · <a href="/boards">Browse niche boards</a></span>
+          <span>Career intelligence for targeted roles</span>
         </nav>
         <section className="empty-state auth-loading">
           <RefreshCw size={28} aria-hidden="true" />
@@ -875,7 +875,9 @@ export function App(): JSX.Element {
             </div>
             <strong>RoleRadar</strong>
           </div>
-          <span>Career intelligence for targeted roles</span>
+          <span>
+            <a href="/boards">Browse jobs by niche</a>
+          </span>
         </nav>
 
         <section className="auth-hero">
@@ -885,6 +887,11 @@ export function App(): JSX.Element {
             <p>
               RoleRadar keeps your search focused on experience, location, resume signals, and the company portals you
               care about.
+            </p>
+            <p>
+              <a className="primary-button" href="/boards" style={{ display: "inline-block", textDecoration: "none" }}>
+                Browse remote, web3, climate &amp; AI jobs — no account needed
+              </a>
             </p>
           </div>
 
@@ -1017,6 +1024,9 @@ export function App(): JSX.Element {
             </button>
           ))}
         </nav>
+        <a className="secondary-button" href="/boards" style={{ textDecoration: "none" }}>
+          Niche boards
+        </a>
         <div className="account-menu">
           <div className="account-avatar">
             <UserRound size={17} aria-hidden="true" />

@@ -74,6 +74,11 @@ function inferSeniority(title: string, text: string, experience: ExperienceRange
   if (/\b(iii|iv|v|3|4|5)$/.test(normalizedTitle) && /\b(engineer|developer|sde|designer|analyst|scientist)\b/.test(normalizedTitle)) {
     return "SENIOR";
   }
+  // Level numbers can sit mid-title: "SDE III DevOps", "Software Development Engineer 4 - Data".
+  const levelMatch = /\b(?:sde|swe|engineer|developer|scientist|analyst|designer|architect)\s+(iii|iv|v|vi|ii|3|4|5|6|2)\b/.exec(normalizedTitle);
+  if (levelMatch !== null) {
+    return ["ii", "2"].includes(levelMatch[1] as string) ? "MID_LEVEL" : "SENIOR";
+  }
   if (/\b(ii|2)$/.test(normalizedTitle) && /\b(engineer|developer|sde|designer|analyst|scientist)\b/.test(normalizedTitle)) {
     return "MID_LEVEL";
   }

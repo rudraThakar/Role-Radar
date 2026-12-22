@@ -3,6 +3,8 @@ import type { CareerProfile } from "./profile.js";
 import type { Eligibility } from "./recommendation.js";
 import { countMatches, hasAnyTextMatch, normalizeText } from "./text.js";
 
+const overqualifiedToleranceMonths = 12;
+
 export interface EligibilityResult {
   eligibility: Eligibility;
   reasons: string[];
@@ -45,6 +47,27 @@ export function evaluateEligibility(job: CanonicalJob, profile: CareerProfile): 
   ) {
     return ineligible("Role is mid-level and this profile has under a year of experience", {
       jobSeniority: job.seniority,
+      profileExperienceMonths: profile.experienceMonths
+    });
+  }
+
+  if (
+    job.maximumExperienceMonths !== undefined &&
+    profile.experienceMonths > job.maximumExperienceMonths + overqualifiedToleranceMonths
+  ) {
+    return ineligible("Profile has more experience than this role's stated range", {
+      maximumExperienceMonths: job.maximumExperienceMonths,
+      profileExperienceMonths: profile.experienceMonths
+    });
+  }
+
+  if (
+    profile.experienceMonths >= 36 &&
+    (job.seniority === "FRESHER" || (job.employmentType === "INTERNSHIP" && !profile.seeksEmploymentTypes.includes("INTERNSHIP")))
+  ) {
+    return ineligible("Role is aimed at fresh graduates or interns, below this profile's experience", {
+      jobSeniority: job.seniority,
+      jobEmploymentType: job.employmentType,
       profileExperienceMonths: profile.experienceMonths
     });
   }
@@ -134,10 +157,14 @@ export function evaluateEligibility(job: CanonicalJob, profile: CareerProfile): 
     gaps.push("No extracted job skills match this profile yet");
   }
 
-  const locationMatches = countLocationMatches(profile.preferredLocations, job.locations);
+  const locationSummary = summarizeLocationMatches(profile.preferredLocations, job.locations);
+  const locationMatches = locationSummary.city + locationSummary.countryOnly;
   evidence.locationMatches = locationMatches;
-  if (job.workMode === "REMOTE" || locationMatches > 0) {
+  if (job.workMode === "REMOTE" || locationSummary.city > 0) {
     reasons.push("Location or remote preference matches");
+  } else if (locationSummary.countryOnly > 0) {
+    reasons.push("Job is in your country; the exact city is not stated");
+    gaps.push("Job lists only the country, so the city cannot be confirmed");
   } else if (profile.preferredLocations.length > 0 && job.locations.length > 0) {
     return ineligible("Job location is outside this profile's preferred locations", {
       jobLocations: job.locations,
@@ -166,29 +193,97 @@ export function evaluateEligibility(job: CanonicalJob, profile: CareerProfile): 
   };
 }
 
-function countLocationMatches(preferredLocations: string[], jobLocations: string[]): number {
-  let matches = 0;
+export type LocationMatchKind = "CITY" | "COUNTRY_ONLY" | "NONE";
 
-  for (const jobLocation of jobLocations) {
-    const normalizedJobLocation = normalizeText(jobLocation);
-    const matched = preferredLocations.some((preferredLocation) => {
-      const normalizedPreferredLocation = normalizeText(preferredLocation);
-      const preferredCountry = detectCountry(preferredLocation);
-      const jobCountry = detectCountry(jobLocation);
-      return (
-        normalizedJobLocation === normalizedPreferredLocation ||
-        normalizedJobLocation.includes(normalizedPreferredLocation) ||
-        normalizedPreferredLocation.includes(normalizedJobLocation) ||
-        (preferredCountry !== undefined && preferredCountry === jobCountry)
-      );
-    });
+const metroGroups: string[][] = [
+  ["bengaluru", "bangalore", "bengalooru", "bangaluru"],
+  ["delhi", "new delhi", "delhi ncr", "ncr", "noida", "greater noida", "gurgaon", "gurugram", "faridabad", "ghaziabad"],
+  ["mumbai", "navi mumbai", "thane", "bombay", "mumbai metropolitan"],
+  ["pune", "pimpri", "chinchwad", "pimpri chinchwad", "hinjewadi"],
+  ["hyderabad", "secunderabad", "hitec city", "gachibowli"],
+  ["chennai", "madras"],
+  ["kolkata", "calcutta"],
+  ["kochi", "cochin", "ernakulam"],
+  ["thiruvananthapuram", "trivandrum"],
+  ["mysuru", "mysore"],
+  ["new york", "new york city", "nyc", "brooklyn"],
+  ["san francisco", "bay area", "sf", "san francisco bay area"]
+];
 
-    if (matched) {
-      matches += 1;
-    }
+const metroByPlace = new Map<string, number>();
+metroGroups.forEach((group, index) => group.forEach((place) => metroByPlace.set(place, index)));
+
+function placeSegments(location: string): string[] {
+  return location
+    .split(/[,;/|]|\bor\b|\band\b|\(|\)/i)
+    .map((segment) => normalizeText(segment))
+    .filter((segment) => segment.length > 0);
+}
+
+function containsWords(haystack: string, needle: string): boolean {
+  return ` ${haystack} `.includes(` ${needle} `);
+}
+
+function samePlace(left: string, right: string): boolean {
+  if (left === right) return true;
+  const leftMetro = metroByPlace.get(left);
+  if (leftMetro !== undefined && leftMetro === metroByPlace.get(right)) return true;
+  // "Bengaluru Karnataka" style segments: whole-word containment either way.
+  return containsWords(left, right) || containsWords(right, left);
+}
+
+/**
+ * How one job location relates to one preferred location. A preferred *city*
+ * (Bengaluru) only matches that city or its metro area, never the whole
+ * country; a preferred *country* (India) matches any place in it. A job that
+ * names only the country is a loose match because its city is unknown.
+ */
+export function classifyLocationMatch(preferredLocation: string, jobLocation: string): LocationMatchKind {
+  const preferred = normalizeText(preferredLocation);
+  if (preferred.length === 0 || /^(remote|anywhere|worldwide|work from home)$/.test(preferred)) return "NONE";
+
+  const preferredCountry = detectCountry(preferredLocation);
+  const jobCountry = detectCountry(jobLocation);
+  const preferredIsCountry = preferredCountry !== undefined && normalizeCountry(preferred) === preferredCountry;
+
+  if (preferredIsCountry) {
+    return jobCountry === preferredCountry ? "CITY" : "NONE";
   }
 
-  return matches;
+  const preferredPlaces = placeSegments(preferredLocation).filter((place) => detectCountryName(place) === undefined);
+  const jobPlaces = placeSegments(jobLocation);
+  const jobPlacesWithoutCountry = jobPlaces.filter((place) => detectCountryName(place) === undefined);
+
+  if (preferredPlaces.some((wanted) => jobPlacesWithoutCountry.some((place) => samePlace(wanted, place)))) return "CITY";
+
+  // The job names only a country, e.g. "India": the city is not stated.
+  if (jobPlacesWithoutCountry.length === 0 && preferredCountry !== undefined && jobCountry === preferredCountry) {
+    return "COUNTRY_ONLY";
+  }
+  return "NONE";
+}
+
+function detectCountryName(place: string): string | undefined {
+  const country = detectCountry(place);
+  return country !== undefined && normalizeCountry(place) === country ? country : undefined;
+}
+
+export function countLocationMatches(preferredLocations: string[], jobLocations: string[]): number {
+  return summarizeLocationMatches(preferredLocations, jobLocations).city + summarizeLocationMatches(preferredLocations, jobLocations).countryOnly;
+}
+
+export function summarizeLocationMatches(
+  preferredLocations: string[],
+  jobLocations: string[]
+): { city: number; countryOnly: number } {
+  let city = 0;
+  let countryOnly = 0;
+  for (const jobLocation of jobLocations) {
+    const kinds = preferredLocations.map((preferred) => classifyLocationMatch(preferred, jobLocation));
+    if (kinds.includes("CITY")) city += 1;
+    else if (kinds.includes("COUNTRY_ONLY")) countryOnly += 1;
+  }
+  return { city, countryOnly };
 }
 
 export const anyCountry = "any";
@@ -302,7 +397,7 @@ const countryPatterns: Array<[string, RegExp]> = [
   ["apac", /\b(apac|asia pacific|latam|latin america|north america|americas)\b/]
 ];
 
-function detectCountry(location: string): string | undefined {
+export function detectCountry(location: string): string | undefined {
   const normalizedLocation = normalizeText(location);
   // "Remote - India" must resolve to India even though other tokens exist.
   for (const [country, pattern] of countryPatterns) {
@@ -336,7 +431,7 @@ function isUnitedStatesLocation(location: string, normalizedLocation: string): b
   );
 }
 
-function normalizeCountry(country: string): string {
+export function normalizeCountry(country: string): string {
   const normalized = normalizeText(country);
   if (normalized === "usa" || normalized === "us") return "united states";
   if (normalized === "uk") return "united kingdom";

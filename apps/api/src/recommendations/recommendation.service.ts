@@ -1,7 +1,7 @@
 import {
   buildRecommendation,
   normalizeText,
-  roleTitleMatchScore,
+  roleTitleMatches,
   type CanonicalJob,
   type CareerProfile,
   type RecommendationExplanation
@@ -162,10 +162,10 @@ export function isStrictProfileMatch(job: CanonicalJob, profile: CareerProfile):
     return profile.domain !== "GENERAL";
   }
 
-  const jobRoleText = normalizeText(`${job.title} ${job.normalizedTitle}`);
+  const jobRoleText = normalizeText(job.title);
   return profile.preferredRoles.some((role) => {
     const normalizedRole = normalizeText(role);
-    return jobRoleText.includes(normalizedRole) || roleTitleMatchScore(jobRoleText, normalizedRole) >= 0.5;
+    return roleTitleMatches(jobRoleText, normalizedRole);
   });
 }
 
