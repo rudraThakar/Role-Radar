@@ -110,6 +110,9 @@ export function NicheBoard(): JSX.Element {
             <p style={{ margin: 0 }}>{(job.niches ?? []).join(" · ")}</p>
           </article>
         ))}
+        <p style={{ color: "var(--muted)", fontSize: 12 }}>
+          Some listings are provided by <a href="https://www.adzuna.com" rel="noopener noreferrer" target="_blank">Jobs by Adzuna</a>.
+        </p>
         {nextOffset !== null && (
           <button className="secondary-button" onClick={() => void loadMore()} type="button">
             Load more

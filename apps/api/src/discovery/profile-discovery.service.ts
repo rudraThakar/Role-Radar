@@ -65,7 +65,7 @@ const sourceConcurrency = 2;
 
 // Workday scans are capped to the newest postings and HTML pages are only
 // partially parsed, so absence from them proves nothing about a posting.
-const snapshotUnreliableProviders = new Set(["WORKDAY", "HTML"]);
+const snapshotUnreliableProviders = new Set(["WORKDAY", "HTML", "ADZUNA"]);
 
 export class ProfileDiscoveryService {
   constructor(

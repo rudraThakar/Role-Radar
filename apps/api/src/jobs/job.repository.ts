@@ -493,6 +493,7 @@ export function isLikelyRealJobSourceUrl(sourceUrl: string): boolean {
     if (hostname === "jobs.ashbyhq.com") return pathname.split("/").filter(Boolean).length >= 2;
     if (hostname === "apply.workable.com") return /^\/j\/[^/]+/.test(pathname);
     if (hostname === "jobs.smartrecruiters.com") return pathname.split("/").filter(Boolean).length >= 2;
+    if (/^(www\.)?adzuna\.[a-z.]+$/.test(hostname)) return /^\/(land\/ad|details)\/[^/]+/.test(pathname);
     if (hostname === "careers.amd.com") return /^\/careers-home\/jobs\/\d+/.test(pathname) || /^\/jobs\/\d+/.test(pathname);
 
     return /\/job(s)?\/[^/?#]+/.test(pathname);

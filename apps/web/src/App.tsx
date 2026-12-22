@@ -1880,6 +1880,9 @@ export function App(): JSX.Element {
                   {job.companyStage === "STARTUP" && <span>Startup</span>}
                   <span>{formatDomain(job.seniority)}</span>
                   <span>{formatDomain(job.workMode)}</span>
+                  {(job.niches ?? []).filter((niche) => niche !== "REMOTE").map((niche) => (
+                    <span key={niche}>{formatDomain(niche)}</span>
+                  ))}
                   {recommendation !== null && <span>{formatDomain(recommendation.eligibility)}</span>}
                   {state !== undefined && <span>{formatDomain(state)}</span>}
                 </div>

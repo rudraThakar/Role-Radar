@@ -60,3 +60,7 @@ Each job records the `sourceId` that last saw it. After a complete scan of a Gre
 Jobs carry `niches` (remote, web3, climate, AI, fintech, healthtech, cybersecurity, edtech, gaming, space, open source). Tags come from three places: the source (`apps/api/src/discovery/niche-sources.ts` marks niche company boards and tags existing catalog sources), the job's work mode (`REMOTE`), and a text classifier (`packages/domain/src/niches.ts`: a strong term in the title/company, or three distinct terms in the description). A profile with `preferredNiches` only sees jobs tagged with at least one of them. Anyone can browse without an account at `/boards` and `/boards/web3` (API: `GET /api/v1/public/niches`, `GET /api/v1/public/jobs?niche=&q=&workMode=&offset=`).
 
 To add a niche, extend `jobNiches` and `nicheTerms` in `niches.ts`, add the option to `nicheOptions` in `App.tsx`, and add verified boards to `niche-sources.ts`.
+
+## Aggregator (Adzuna)
+
+When `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` are set, the catalog gains ~24 search-query sources for India (`apps/api/src/discovery/aggregator-sources.ts`), one per role family. Each fetches up to 200 jobs from the last 30 days, links to Adzuna's `redirect_url`, and is never used to expire jobs (a search query is a partial view). When the same job also appears on a company's own board, the board URL wins. Adzuna terms require the "Jobs by Adzuna" attribution, shown on the public board.

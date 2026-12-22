@@ -1,9 +1,10 @@
 import type { CompanyStage, ProfileDomain } from "@roleradar/domain";
 
+import { buildAggregatorSources } from "./aggregator-sources.js";
 import { nicheSources } from "./niche-sources.js";
 import { verifiedSources } from "./verified-sources.js";
 
-export type DiscoveryProvider = "GREENHOUSE" | "LEVER" | "ASHBY" | "WORKDAY" | "WORKABLE" | "SMARTRECRUITERS" | "EIGHTFOLD" | "ORACLE_HCM" | "HTML";
+export type DiscoveryProvider = "ADZUNA" | "GREENHOUSE" | "LEVER" | "ASHBY" | "WORKDAY" | "WORKABLE" | "SMARTRECRUITERS" | "EIGHTFOLD" | "ORACLE_HCM" | "HTML";
 
 export interface DiscoverySource {
   id: string;
@@ -451,6 +452,8 @@ const existingStartupIds = new Set([
 
 additionalSources.push(...verifiedSources);
 additionalSources.push(...nicheSources.map(([id, companyName, url, provider, domains, , stage]): CompactSource => [id, companyName, url, provider, domains, ...(stage === undefined ? [] : [stage])] as CompactSource));
+
+defaultDiscoverySources.push(...buildAggregatorSources());
 
 const knownIds = new Set(defaultDiscoverySources.map((source) => source.id));
 for (const source of defaultDiscoverySources) {
