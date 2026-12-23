@@ -238,6 +238,7 @@ function toCompanyWatch(watch: NonNullable<PrismaCompanyWatch>, health?: Company
     profileId: watch.profileId,
     companyName: watch.companyName,
     careersUrl: watch.careersUrl,
+    roles: watch.roles,
     checkCadenceDays: watch.checkCadenceDays,
     isActive: watch.isActive,
     createdAt: watch.createdAt

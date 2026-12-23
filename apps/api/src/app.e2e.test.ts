@@ -253,6 +253,19 @@ test("core user journey works through the HTTP API", async () => {
   assert.equal(completedRun.status, "COMPLETED");
   assert.equal(completedRun.summary?.profilesChecked, 1);
 
+  const unauthorizedTick = await request<{ error: string }>("/api/v1/internal/schedules/discovery/tick", {
+    method: "POST"
+  });
+  assert.equal(unauthorizedTick.status, 401);
+  const tickRun = await request<{ data: { runId: string; mode: string; status: string } }>(
+    "/api/v1/internal/schedules/discovery/tick",
+    { method: "POST", headers: { "x-cron-secret": "e2e-cron-secret" } }
+  );
+  assert.equal(tickRun.status, 202);
+  assert.equal(tickRun.body.data.mode, "TICK");
+  const completedTick = await waitForScheduledRun(tickRun.body.data.runId);
+  assert.equal(completedTick.status, "COMPLETED");
+
   const queuedRun = await request<{ data: { runId: string; sourcesQueued: number } }>(
     "/api/v1/internal/schedules/discovery/queue",
     {

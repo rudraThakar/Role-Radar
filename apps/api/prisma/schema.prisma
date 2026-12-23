@@ -274,6 +274,7 @@ model CompanyWatch {
   companyName      String
   careersUrl       String
   websiteUrl       String?
+  roles            String[]      @default([])
   checkCadenceDays Int           @default(1)
   lastCheckedAt    DateTime?
   lastSuccessAt    DateTime?

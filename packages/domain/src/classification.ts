@@ -1,4 +1,5 @@
 import type { CanonicalJob, ProfileDomain } from "./job.js";
+import { classifySpecializations, specializationDomain } from "./specializations.js";
 import { normalizeText } from "./text.js";
 
 const domainSignals: Record<ProfileDomain, string[]> = {
@@ -143,7 +144,8 @@ function containsSignal(normalizedText: string, signal: string): boolean {
 }
 
 export function classifyJobDomain(job: Pick<CanonicalJob, "title" | "description" | "skills">): DomainClassification {
-  const title = normalizeText(job.title);
+  // "SOC Analyst" is a security operations centre job, not a system-on-chip one.
+  const title = normalizeText(job.title).replace(/\bsoc (?=analyst|operations|lead|manager|engineer level)/g, "security ");
   const body = normalizeText(`${job.description} ${job.skills.join(" ")}`);
   const domains: ProfileDomain[] = [];
   const evidence: string[] = [];
@@ -163,6 +165,15 @@ export function classifyJobDomain(job: Pick<CanonicalJob, "title" | "description
       domains.push(domain);
       evidence.push(`${domain}: description matched "${bodySignals.slice(0, 2).join('", "')}"`);
     }
+  }
+
+  // The title's field of work decides its domain even when no keyword matched
+  // ("ASIC Engineer, Clocks", "Digital IC Design Engineer").
+  for (const field of classifySpecializations(job.title)) {
+    const domain = specializationDomain(field);
+    if (domain === undefined || domains.includes(domain)) continue;
+    domains.push(domain);
+    evidence.push(`${domain}: title is a ${field} role`);
   }
 
   return { domains, evidence };

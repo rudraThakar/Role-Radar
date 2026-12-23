@@ -13,6 +13,7 @@ export function createScheduledDiscoveryRouter(
   const router = Router();
   const controller = new ScheduledDiscoveryController(scheduledDiscoveryService, cronSecret, queuedDiscoveryService);
   router.post("/discovery", asyncHandler(controller.start.bind(controller)));
+  router.post("/discovery/tick", asyncHandler(controller.startTick.bind(controller)));
   router.post("/discovery/queue", asyncHandler(controller.enqueue.bind(controller)));
   router.get("/discovery/queue/metrics", asyncHandler(controller.queueMetrics.bind(controller)));
   router.post("/discovery/queue/:runId/retry-failed", asyncHandler(controller.retryFailed.bind(controller)));

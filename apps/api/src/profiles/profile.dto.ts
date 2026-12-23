@@ -1,6 +1,6 @@
 import type { CareerProfile, EmploymentType, ProfileDomain, WorkMode } from "@roleradar/domain";
 
-import { employmentTypes, jobNiches, profileDomains, workModes } from "@roleradar/domain";
+import { employmentTypes, jobTags, profileDomains, workModes } from "@roleradar/domain";
 import { HttpError } from "../shared/http-error.js";
 
 export type CreateProfileInput = Omit<CareerProfile, "id">;
@@ -18,7 +18,7 @@ export function parseCreateProfileInput(body: unknown): CreateProfileInput {
     preferredRoles: optionalStringArray(body.preferredRoles, "preferredRoles"),
     preferredLocations: optionalStringArray(body.preferredLocations, "preferredLocations"),
     preferredWorkModes: optionalEnumArray(body.preferredWorkModes, workModes, "preferredWorkModes"),
-    preferredNiches: optionalEnumArray(body.preferredNiches, jobNiches, "preferredNiches"),
+    preferredNiches: optionalEnumArray(body.preferredNiches, jobTags, "preferredNiches"),
     citizenshipCountry: optionalCountry(body.citizenshipCountry),
     includeInternationalRoles: optionalBoolean(body.includeInternationalRoles, false, "includeInternationalRoles"),
     targetCompanies: optionalStringArray(body.targetCompanies, "targetCompanies"),
@@ -67,7 +67,7 @@ export function parseUpdateProfileInput(body: unknown): UpdateProfileInput {
     input.preferredWorkModes = optionalEnumArray(body.preferredWorkModes, workModes, "preferredWorkModes");
   }
   if (body.preferredNiches !== undefined) {
-    input.preferredNiches = optionalEnumArray(body.preferredNiches, jobNiches, "preferredNiches");
+    input.preferredNiches = optionalEnumArray(body.preferredNiches, jobTags, "preferredNiches");
   }
   if (body.citizenshipCountry !== undefined) input.citizenshipCountry = requiredString(body.citizenshipCountry, "citizenshipCountry");
   if (body.includeInternationalRoles !== undefined) {

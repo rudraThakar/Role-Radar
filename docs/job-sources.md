@@ -10,7 +10,7 @@ ATS products are not global job aggregators. Their public endpoints are company-
 
 ## 2. User company watches
 
-A company watch belongs to one user profile. It is useful when the user wants extra monitoring for a company that is not in the global catalog. CSV import remains the practical way to add many watches. Scheduled discovery checks due watches in addition to the shared catalog.
+Users follow favourite companies per profile (`CompanyWatch`), optionally with roles for that company; without roles the profile's own roles apply. A company already in the catalog is followed by name alone (`GET /api/v1/public/companies?q=` lists them) and is never fetched a second time. Any other company needs its careers link: it is checked right away, and a page with no readable jobs is reported as not tracked. Jobs at followed companies are listed with `favorites=true` on the recommendations endpoint, and `GET /api/v1/feed` merges all of a user's profiles. CSV import remains the practical way to add many watches. Scheduled discovery checks due watches in addition to the shared catalog.
 
 ## Matching flow
 
@@ -59,8 +59,27 @@ Each job records the `sourceId` that last saw it. After a complete scan of a Gre
 
 Jobs carry `niches` (remote, web3, climate, AI, fintech, healthtech, cybersecurity, edtech, gaming, space, open source). Tags come from three places: the source (`apps/api/src/discovery/niche-sources.ts` marks niche company boards and tags existing catalog sources), the job's work mode (`REMOTE`), and a text classifier (`packages/domain/src/niches.ts`: a strong term in the title/company, or three distinct terms in the description). A profile with `preferredNiches` only sees jobs tagged with at least one of them. Anyone can browse without an account at `/boards` and `/boards/web3` (API: `GET /api/v1/public/niches`, `GET /api/v1/public/jobs?niche=&q=&workMode=&offset=`).
 
-To add a niche, extend `jobNiches` and `nicheTerms` in `niches.ts`, add the option to `nicheOptions` in `App.tsx`, and add verified boards to `niche-sources.ts`.
+To add an industry niche, extend `jobNiches` and `nicheTerms` in `niches.ts` and add verified boards to `niche-sources.ts`.
+
+Fields of work (RTL design, verification, embedded, power systems and so on) live in `packages/domain/src/specializations.ts` and are read from job titles only. The same list drives profile matching, the niche picker and search, so adding a rule there is enough. Within a group, choices are alternatives; an industry niche and a field together must both match. Stored jobs are retagged by `reclassify` on deploy.
 
 ## Aggregator (Adzuna)
 
 When `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` are set, the catalog gains ~24 search-query sources for India (`apps/api/src/discovery/aggregator-sources.ts`), one per role family. Each fetches up to 200 jobs from the last 30 days, links to Adzuna's `redirect_url`, and is never used to expire jobs (a search query is a partial view). When the same job also appears on a company's own board, the board URL wins. Adzuna terms require the "Jobs by Adzuna" attribution, shown on the public board.
+
+## Keeping jobs fresh
+
+`.github/workflows/freshness-tick.yml` calls `POST /api/v1/internal/schedules/discovery/tick` every 30 minutes
+(header `x-cron-secret`). Each tick:
+
+- scans only sources that are overdue (2 h for ATS boards, 8 h for Adzuna, Workday and HTML sources), the
+  most overdue first, and stops starting new sources after about 4 minutes;
+- alerts every profile that matches a job found in that slice;
+- expires jobs removed from the boards it scanned, and jobs not seen for 30 days.
+
+The whole catalog is therefore refreshed every couple of hours, and new postings reach matching profiles within
+about an hour. The tick returns immediately (`202`) and works in the background. If the daily full scan
+(`scheduled-discovery.yml`) is running, the tick reports that run instead of starting a second one.
+The request also wakes the free Render instance. To change the cadence, edit the cron line; at 30 minutes the
+workflow uses roughly 1,500 Actions minutes a month, which fits a private repo's free 2,000. Public repos are unlimited.
+

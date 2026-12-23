@@ -72,6 +72,7 @@ export interface CompanyWatch {
   profileId: string;
   companyName: string;
   careersUrl: string;
+  roles?: string[];
   websiteUrl?: string;
   checkCadenceDays: number;
   lastCheckedAt?: string;
@@ -85,7 +86,9 @@ export interface CompanyWatch {
 
 export interface CreateCompanyWatchInput {
   companyName: string;
-  careersUrl: string;
+  careersUrl?: string;
+  roles?: string[];
+  applyToAllProfiles?: boolean;
   websiteUrl?: string;
   checkCadenceDays: number;
 }
@@ -151,6 +154,8 @@ export interface Job {
   locations: string[];
   workMode: string;
   applyUrl: string;
+  publishedAt?: string;
+  discoveredAt?: string;
 }
 
 export interface Recommendation {
@@ -160,11 +165,15 @@ export interface Recommendation {
   reasons: string[];
   gaps: string[];
   state?: JobState;
+  isFavoriteCompany?: boolean;
+  matchedProfiles?: Array<{ id: string; name: string }>;
 }
 
 export type JobState = "SAVED" | "HIDDEN" | "VIEWED" | "APPLIED";
 
 export interface JobStateRecord {
+  /** Set by the client when records from several profiles are shown together. */
+  profileId?: string;
   job: Job;
   state: JobState;
   applicationStage?: ApplicationStage;
@@ -285,6 +294,7 @@ export async function updateProfile(
   input: Partial<
     Pick<
       CareerProfile,
+      | "name"
       | "domain"
       | "experienceMonths"
       | "graduationYear"
@@ -306,6 +316,10 @@ export async function updateProfile(
   });
 
   return response.data;
+}
+
+export async function deleteProfile(accessToken: string, profileId: string): Promise<void> {
+  await apiRequest<void>(`/api/v1/profiles/${profileId}`, { method: "DELETE", accessToken });
 }
 
 export async function createResume(
@@ -439,20 +453,41 @@ export async function markNotificationRead(accessToken: string, notificationId: 
 export interface RecommendationPage {
   data: Recommendation[];
   page: { total: number; offset: number; limit: number; nextOffset: number | null };
+  companies?: FavoriteCompanySummary[];
 }
 
+export interface FavoriteCompanySummary {
+  companyName: string;
+  openJobs: number;
+  matchingJobs: number;
+}
+
+export interface CatalogCompany {
+  companyName: string;
+  careersUrl: string;
+  status: "TRACKED" | "UNREACHABLE";
+}
+
+export async function listCompanies(): Promise<CatalogCompany[]> {
+  return (await apiRequest<{ data: CatalogCompany[] }>("/api/v1/public/companies")).data;
+}
+
+/** `profileId` null asks for the combined feed across every profile. */
 export async function listRecommendations(
   accessToken: string,
-  profileId: string,
+  profileId: string | null,
   offset = 0,
   limit = 100,
-  filters: Record<string, string> = {}
+  filters: Record<string, string> = {},
+  favoritesOnly = false
 ): Promise<RecommendationPage> {
   const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
   for (const [key, value] of Object.entries(filters)) {
     if (value.trim().length > 0) query.set(key, value.trim());
   }
-  return apiRequest<RecommendationPage>(`/api/v1/profiles/${profileId}/recommendations?${query.toString()}`, {
+  if (favoritesOnly) query.set("favorites", "true");
+  const path = profileId === null ? "/api/v1/feed" : `/api/v1/profiles/${profileId}/recommendations`;
+  return apiRequest<RecommendationPage>(`${path}?${query.toString()}`, {
     accessToken
   });
 }
@@ -594,6 +629,7 @@ function toApiUrl(path: string): string {
 export interface NicheSummary {
   niche: string;
   label: string;
+  group: string;
   count: number;
 }
 

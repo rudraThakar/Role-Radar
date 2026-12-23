@@ -1,3 +1,4 @@
+import { classifySpecializations, specializationAllows, specializationDomain, specializationsForRole } from "./specializations.js";
 import { normalizeText, tokenize } from "./text.js";
 
 const genericRoleTokens = new Set([
@@ -44,7 +45,7 @@ const aliases: Record<string, string> = {
 const specialtyTokens = new Set([
   "qa", "test", "tester", "testing", "sdet", "quality", "support", "sales", "marketing", "recruiter", "recruiting",
   "writer", "manager", "consultant", "analyst", "scientist", "researcher", "designer", "trainer", "instructor",
-  "teacher", "accountant", "counsel", "lawyer", "paralegal", "coordinator", "advocate", "evangelist"
+  "teacher", "technician", "operator", "assembler", "accountant", "counsel", "lawyer", "paralegal", "coordinator", "advocate", "evangelist"
 ]);
 
 const phraseExpansions: Array<[RegExp, string]> = [
@@ -62,6 +63,39 @@ function expandPhrases(value: string): string {
 }
 
 export function roleTitleMatchScore(jobTitle: string, preferredRole: string): number {
+  if (isDifferentField(jobTitle, preferredRole)) return 0;
+  const wording = wordingMatchScore(jobTitle, preferredRole);
+  // Same field under another name ("ASIC Design" for "RTL Design") ranks just below an exact title.
+  return sharesSpecialization(jobTitle, preferredRole) ? Math.max(wording, 0.85) : wording;
+}
+
+/**
+ * True when the title and the target role name the same field of work, however
+ * the employer words it. Titles like "Sales Engineer, Power Systems" are
+ * excluded unless the role itself asks for them.
+ */
+export function sharesSpecialization(jobTitle: string, preferredRole: string): boolean {
+  const wanted = new Set(specializationsForRole(preferredRole));
+  if (wanted.size === 0) return false;
+  const shared = classifySpecializations(jobTitle).filter((id) => wanted.has(id));
+  if (shared.length === 0) return false;
+
+  const roleWords = tokenize(expandPhrases(normalizeText(preferredRole)));
+  return [...tokenize(expandPhrases(normalizeText(jobTitle)))].every(
+    (word) => !specialtyTokens.has(word) || roleWords.has(word) || shared.some((id) => specializationAllows(id, word))
+  );
+}
+
+/** Both name a known field and the fields are in different domains (software vs firmware). */
+function isDifferentField(jobTitle: string, preferredRole: string): boolean {
+  const wanted = specializationsForRole(preferredRole);
+  const offered = classifySpecializations(jobTitle);
+  if (wanted.length === 0 || offered.length === 0 || offered.some((id) => wanted.includes(id))) return false;
+  const wantedDomains = new Set(wanted.map(specializationDomain));
+  return offered.every((id) => !wantedDomains.has(specializationDomain(id)));
+}
+
+function wordingMatchScore(jobTitle: string, preferredRole: string): number {
   const normalizedJobTitle = expandPhrases(normalizeText(jobTitle));
   const normalizedRole = expandPhrases(normalizeText(preferredRole));
   const jobTokens = meaningfulRoleTokens(normalizedJobTitle);
@@ -100,7 +134,9 @@ export function roleTitleMatchScore(jobTitle: string, preferredRole: string): nu
  * "Data Engineer" on the word "data" alone).
  */
 export function roleTitleMatches(jobTitle: string, preferredRole: string): boolean {
-  const score = roleTitleMatchScore(jobTitle, preferredRole);
+  if (isDifferentField(jobTitle, preferredRole)) return false;
+  if (sharesSpecialization(jobTitle, preferredRole)) return true;
+  const score = wordingMatchScore(jobTitle, preferredRole);
   if (score === 0) return false;
   if (score === 1) return true;
 

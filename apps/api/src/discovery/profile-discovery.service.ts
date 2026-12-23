@@ -1,4 +1,4 @@
-import { buildRecommendation, classifyJobNiches, type CanonicalJob, type CareerProfile } from "@roleradar/domain";
+import { buildRecommendation, classifyJobTags, type CanonicalJob, type CareerProfile } from "@roleradar/domain";
 
 import type { CompanyWatch } from "../company-watches/company-watch.types.js";
 import { normalizeRawJobPosting } from "../ingestion/job-normalizer.js";
@@ -67,7 +67,26 @@ const sourceConcurrency = 2;
 // partially parsed, so absence from them proves nothing about a posting.
 const snapshotUnreliableProviders = new Set(["WORKDAY", "HTML", "ADZUNA"]);
 
+// Quota-limited or heavy providers are re-scanned less often than plain ATS
+// JSON boards when discovery runs in small, frequent slices.
+const userScanBudgetMs = 4 * 60 * 1000;
+const slowProviderRescanMs = 8 * 60 * 60 * 1000;
+const defaultRescanMs = 2 * 60 * 60 * 1000;
+
+export interface DueDiscoveryOptions {
+  /** Stop starting new batches once this much wall-clock time has passed. */
+  budgetMs: number;
+  now?: Date;
+  rescanMs?: number;
+}
+
+export function rescanIntervalMs(provider: string, defaultMs = defaultRescanMs): number {
+  return snapshotUnreliableProviders.has(provider) ? Math.max(defaultMs, slowProviderRescanMs) : defaultMs;
+}
+
 export class ProfileDiscoveryService {
+  private dueScan: Promise<GlobalDiscoverySummary> | undefined;
+
   constructor(
     private readonly profileRepository: ProfileRepository,
     private readonly jobRepository: JobRepository,
@@ -80,8 +99,13 @@ export class ProfileDiscoveryService {
     const profile = await this.profileRepository.findById(userId, profileId);
     if (profile === null) throw new HttpError(404, "Profile not found");
 
-    const globalSummary = await this.discoverAllSources(profile);
-    const matchingJobs = globalSummary.jobs;
+    // Users share one scan of overdue sources. A full scan per click would
+    // overload the free host and repeat work the scheduler already does.
+    const startedAt = new Date();
+    const globalSummary = await this.discoverDueSources({ budgetMs: userScanBudgetMs });
+    const matchingJobs = (await this.jobRepository.findDiscoveredSince(startedAt))
+      .filter((job) => isProfileMatch(job, profile))
+      .map((job): DiscoveredJob => ({ job, created: true }));
     const matchingIds = new Set(matchingJobs.map(({ job }) => job.id));
 
     return {
@@ -96,7 +120,7 @@ export class ProfileDiscoveryService {
       globallyUpdated: globalSummary.updated,
       jobs: matchingJobs.map(({ job }) => job),
       sources: globalSummary.sources.map((source) => {
-        const sourceJobs = globalSummary.jobs.filter(
+        const sourceJobs = matchingJobs.filter(
           ({ job }) => matchingIds.has(job.id) && normalizeText(job.companyName) === normalizeText(source.companyName)
         );
         return {
@@ -137,6 +161,44 @@ export class ProfileDiscoveryService {
     return summary;
   }
 
+  /**
+   * Scans only sources that are overdue, most overdue first, and stops starting
+   * new work when the time budget is spent. Running this often keeps the whole
+   * catalog fresh without one long scan that a sleeping free-tier host can't finish.
+   */
+  async discoverDueSources(options: DueDiscoveryOptions): Promise<GlobalDiscoverySummary> {
+    this.dueScan ??= this.scanDueSources(options).finally(() => {
+      this.dueScan = undefined;
+    });
+    return this.dueScan;
+  }
+
+  private async scanDueSources(options: DueDiscoveryOptions): Promise<GlobalDiscoverySummary> {
+    const now = options.now ?? new Date();
+    const deadline = Date.now() + options.budgetMs;
+    await this.sourceRepository.ensureSources(this.bootstrapSources);
+    const due = (await this.sourceRepository.findActiveWithState()).filter(
+      (source) =>
+        source.lastCheckedAt === null ||
+        now.getTime() - source.lastCheckedAt.getTime() >= rescanIntervalMs(source.provider, options.rescanMs)
+    );
+    const summary: GlobalDiscoverySummary = { checked: 0, created: 0, updated: 0, failed: 0, jobs: [], sources: [] };
+
+    for (let offset = 0; offset < due.length && Date.now() < deadline; offset += sourceConcurrency) {
+      const outcomes = await Promise.all(
+        due.slice(offset, offset + sourceConcurrency).map((source) => this.discoverSource(source))
+      );
+      for (const outcome of outcomes) {
+        summary.checked += 1;
+        summary.created += outcome.result.created;
+        summary.updated += outcome.result.updated;
+        summary.failed += outcome.result.failed ? 1 : 0;
+        summary.sources.push(outcome.result);
+      }
+    }
+    return summary;
+  }
+
   async discoverSourceById(sourceId: string): Promise<ProfileDiscoverySourceResult> {
     const source = await this.sourceRepository.findActiveById(sourceId);
     if (source === null) {
@@ -169,6 +231,7 @@ export class ProfileDiscoveryService {
     };
     const jobs: DiscoveredJob[] = [];
     const seenJobIds = new Set<string>();
+    let firstPostingError: string | undefined;
 
     try {
       const rawJobs = await this.careerPageFetcher.fetchJobs(toCompanyWatch(source));
@@ -178,7 +241,7 @@ export class ProfileDiscoveryService {
         try {
           const normalizedJob = normalizeRawJobPosting(rawJob);
           if (source.stage !== undefined) normalizedJob.companyStage = source.stage;
-          normalizedJob.niches = classifyJobNiches(normalizedJob, nicheHintsFor(source));
+          normalizedJob.niches = classifyJobTags(normalizedJob, nicheHintsFor(source));
           const persisted = await this.jobRepository.upsertBySourceUrl(normalizedJob);
           seenJobIds.add(persisted.job.id);
           result.normalized += 1;
@@ -190,9 +253,16 @@ export class ProfileDiscoveryService {
           if (profile !== undefined && isProfileMatch(persisted.job, profile)) {
             jobs.push(persisted);
           }
-        } catch {
+        } catch (error) {
           result.failedPostings += 1;
+          firstPostingError ??= error instanceof Error ? error.message : String(error);
         }
+      }
+      if (result.fetched > 0 && result.stored === 0) {
+        throw new Error(`Fetched ${result.fetched} postings but stored none: ${firstPostingError ?? "unknown reason"}`);
+      }
+      if (result.failedPostings > 0) {
+        console.warn(`[discovery] source=${source.id} dropped ${result.failedPostings}/${result.fetched} postings: ${firstPostingError}`);
       }
     } catch (error) {
       result.failed = true;

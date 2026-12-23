@@ -420,7 +420,7 @@ button {
   top: 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto minmax(220px, 1fr);
+  grid-template-columns: minmax(150px, 1fr) auto auto auto;
   gap: 18px;
   align-items: center;
   border-bottom: 1px solid rgb(228 231 236 / 82%);
@@ -971,7 +971,8 @@ button {
 
 .watch-form {
   display: grid;
-  grid-template-columns: minmax(130px, 190px) minmax(250px, 1fr) minmax(170px, 250px) 92px auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
   gap: 9px;
 }
 
@@ -1110,7 +1111,7 @@ button {
 
 .filter-bar {
   display: grid;
-  grid-template-columns: auto minmax(170px, 1fr) repeat(3, minmax(136px, 170px)) auto;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
   align-items: end;
   padding: 14px;
@@ -1184,13 +1185,14 @@ button {
 
 .job-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-areas:
-    "main meta"
-    "description description"
-    "reasons reasons"
-    "tracker tracker"
-    "actions actions";
+    "main"
+    "meta"
+    "description"
+    "reasons"
+    "tracker"
+    "actions";
   column-gap: 18px;
   row-gap: 12px;
   padding: 16px;
@@ -1264,7 +1266,7 @@ button {
   grid-area: meta;
   align-self: start;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .reason-list {
@@ -1530,4 +1532,138 @@ button {
   .job-card-main {
     grid-template-columns: 1fr;
   }
+}
+
+.watch-form label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 780;
+}
+
+.watch-form .wide {
+  grid-column: 1 / -1;
+}
+
+.watch-form .inline-check {
+  display: flex;
+  align-items: center;
+}
+
+.watch-form .inline-check input {
+  width: auto;
+}
+
+.niche-picker {
+  min-width: 0;
+  margin: 16px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 14px 12px;
+}
+
+.niche-picker legend {
+  padding: 0 6px;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 780;
+}
+
+.niche-picker summary {
+  padding: 7px 0;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.niche-picker .toggle-group {
+  margin: 4px 0 10px;
+}
+
+.danger-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.danger-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 12px;
+  padding: 0 14px;
+  color: #ffffff;
+  background: var(--red);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.favorite-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.favorite-summary li {
+  display: grid;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 14px;
+  background: var(--surface);
+}
+
+.favorite-summary span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.job-meta .favorite-chip {
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.reason-list .profile-chip {
+  color: var(--brand-dark);
+  background: var(--brand-soft);
+}
+
+.board-niche {
+  display: grid;
+  gap: 6px;
+  max-width: 420px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.board-niche select {
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 11px 12px;
+  background: #ffffff;
+}
+
+@media (max-width: 700px) {
+  .watch-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+.metric-strip {
+  align-self: start;
+}
+
+.watch-form .primary-button {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
