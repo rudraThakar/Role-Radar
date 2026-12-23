@@ -1,4 +1,4 @@
-import { classifyJobNiches, jobCountries } from "@roleradar/domain";
+import { classifyJobTags, jobCountries } from "@roleradar/domain";
 
 import { nicheHintsFor } from "./discovery/niche-sources.js";
 import { normalizeRawJobPosting } from "./ingestion/job-normalizer.js";
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
         normalizedTitle: normalized.normalizedTitle,
         description: normalized.description,
         countries: jobCountries(job),
-        niches: classifyJobNiches(normalized, job.sourceId === null ? [] : nicheHintsFor({ id: job.sourceId, careersUrl: "" })),
+        niches: classifyJobTags(normalized, job.sourceId === null ? [] : nicheHintsFor({ id: job.sourceId, careersUrl: "" })),
         domains: normalized.domains,
         seniority: normalized.seniority,
         employmentType: normalized.employmentType,

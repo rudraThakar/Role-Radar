@@ -1,4 +1,4 @@
-import { isJobNiche, jobNiches, nicheLabels, type CanonicalJob, type JobNiche, type WorkMode, workModes } from "@roleradar/domain";
+import { jobTagCatalog, jobTags, type CanonicalJob, type JobTag, type WorkMode, workModes } from "@roleradar/domain";
 
 import type { JobRepository, PublicJobQuery } from "../jobs/job.repository.js";
 import { HttpError } from "../shared/http-error.js";
@@ -8,8 +8,9 @@ export const publicMaxPageSize = 60;
 const nicheCountsTtlMs = 5 * 60_000;
 
 export interface NicheSummary {
-  niche: JobNiche;
+  niche: JobTag;
   label: string;
+  group: string;
   count: number;
 }
 
@@ -28,7 +29,7 @@ export class PublicBoardService {
     if (cached !== undefined && cached.expiresAt > Date.now()) return cached.value;
 
     const counts = await this.jobRepository.countByNiche();
-    const value = jobNiches.map((niche) => ({ niche, label: nicheLabels[niche], count: counts.get(niche) ?? 0 }));
+    const value = jobTagCatalog.map((tag) => ({ ...tag, count: counts.get(tag.niche) ?? 0 }));
     this.nicheCache = { expiresAt: Date.now() + nicheCountsTtlMs, value };
     return value;
   }
@@ -41,8 +42,8 @@ export class PublicBoardService {
     offset?: number | undefined;
     limit?: number | undefined;
   }): Promise<PublicJobPage> {
-    if (params.niche !== undefined && !isJobNiche(params.niche)) {
-      throw new HttpError(400, `niche must be one of: ${jobNiches.join(", ")}`);
+    if (params.niche !== undefined && !(jobTags as readonly string[]).includes(params.niche)) {
+      throw new HttpError(400, `niche must be one of: ${jobTags.join(", ")}`);
     }
     if (params.workMode !== undefined && !(workModes as readonly string[]).includes(params.workMode)) {
       throw new HttpError(400, `workMode must be one of: ${workModes.join(", ")}`);

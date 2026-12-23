@@ -1,6 +1,7 @@
 import type { CanonicalJob } from "./job.js";
 import type { CareerProfile } from "./profile.js";
 import type { Eligibility } from "./recommendation.js";
+import { splitTagSelection } from "./specializations.js";
 import { countMatches, hasAnyTextMatch, normalizeText } from "./text.js";
 
 const overqualifiedToleranceMonths = 12;
@@ -115,7 +116,7 @@ export function evaluateEligibility(job: CanonicalJob, profile: CareerProfile): 
 
   if (profile.preferredNiches !== undefined && profile.preferredNiches.length > 0) {
     const jobNicheList = job.niches ?? [];
-    if (!profile.preferredNiches.some((niche) => jobNicheList.includes(niche))) {
+    if (!splitTagSelection(profile.preferredNiches).every((group) => group.some((niche) => jobNicheList.includes(niche)))) {
       return ineligible("Job is outside this profile's preferred niches", {
         jobNiches: jobNicheList,
         preferredNiches: profile.preferredNiches
@@ -212,6 +213,13 @@ const metroGroups: string[][] = [
 
 const metroByPlace = new Map<string, number>();
 metroGroups.forEach((group, index) => group.forEach((place) => metroByPlace.set(place, index)));
+
+/** Every spelling of a place's metro area ("bangalore" gives Bengaluru too), or just the place. */
+export function placeAliases(place: string): string[] {
+  const normalized = normalizeText(place);
+  const group = metroByPlace.get(normalized);
+  return group === undefined ? [normalized] : (metroGroups[group] as string[]);
+}
 
 function placeSegments(location: string): string[] {
   return location

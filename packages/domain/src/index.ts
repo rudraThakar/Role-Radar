@@ -9,4 +9,5 @@ export * from "./recommendation.js";
 export * from "./role-matching.js";
 export * from "./scoring.js";
 export * from "./skill-extraction.js";
+export * from "./specializations.js";
 export * from "./text.js";

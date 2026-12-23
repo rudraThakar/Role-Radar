@@ -1,6 +1,6 @@
 import {
   classifyJobDomain,
-  classifyJobNiches,
+  classifyJobTags,
   decodeHtmlEntities,
   employmentTypes,
   seniorityLevels,
@@ -48,7 +48,7 @@ export function normalizeRawJobPosting(posting: RawJobPostingInput): CreateJobIn
     discoveredAt: new Date()
   };
 
-  input.niches = classifyJobNiches(input);
+  input.niches = classifyJobTags(input);
 
   if (experience.minimumMonths !== undefined) input.minimumExperienceMonths = experience.minimumMonths;
   if (experience.maximumMonths !== undefined) input.maximumExperienceMonths = experience.maximumMonths;

@@ -1,7 +1,9 @@
 import {
   buildRecommendation,
+  classifyJobDomain,
   normalizeText,
   roleTitleMatches,
+  sharesSpecialization,
   type CanonicalJob,
   type CareerProfile,
   type RecommendationExplanation
@@ -153,13 +155,19 @@ export function matchesProfile(job: CanonicalJob, profile: CareerProfile): boole
 }
 
 export function isStrictProfileMatch(job: CanonicalJob, profile: CareerProfile): boolean {
+  // The title names the same field of work as a target role. This is stronger
+  // evidence than the keyword-based domain tag, so it decides on its own.
+  if (profile.preferredRoles.some((role) => sharesSpecialization(job.title, role))) return true;
+
   // "General" profiles are defined purely by their target roles.
   if (profile.domain !== "GENERAL" && !job.domains.includes(profile.domain)) {
     return false;
   }
 
   if (profile.preferredRoles.length === 0) {
-    return profile.domain !== "GENERAL";
+    // Without target roles only the title can prove the field; a passing
+    // mention in the description is not enough.
+    return profile.domain !== "GENERAL" && classifyJobDomain({ title: job.title, description: "", skills: [] }).domains.includes(profile.domain);
   }
 
   const jobRoleText = normalizeText(job.title);

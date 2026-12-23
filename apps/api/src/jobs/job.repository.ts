@@ -1,5 +1,5 @@
-import { buildJobFingerprint, canonicalizeJobUrl, homeCountryKeys, jobCountries, type CanonicalJob, type CareerProfile, type ProfileDomain, type WorkMode } from "@roleradar/domain";
-import type { Prisma, ProfileDomain as PrismaProfileDomain, PrismaClient } from "@prisma/client";
+import { buildJobFingerprint, canonicalizeJobUrl, homeCountryKeys, jobCountries, normalizeText, placeAliases, specializationsForRole, splitTagSelection, type CanonicalJob, type CareerProfile, type ProfileDomain, type WorkMode } from "@roleradar/domain";
+import { Prisma, type ProfileDomain as PrismaProfileDomain, type PrismaClient } from "@prisma/client";
 
 import type { CreateJobInput } from "./job.dto.js";
 
@@ -70,12 +70,11 @@ export class InMemoryJobRepository implements JobRepository {
   }
 
   async searchPublic(query: PublicJobQuery): Promise<{ jobs: CanonicalJob[]; total: number }> {
-    const text = query.text?.toLowerCase();
     const matches = (await this.findAll())
       .filter((job) => query.niche === undefined || (job.niches ?? []).includes(query.niche))
       .filter((job) => query.workMode === undefined || job.workMode === query.workMode)
       .filter((job) => query.country === undefined || jobCountries(job).includes(query.country))
-      .filter((job) => text === undefined || `${job.title} ${job.companyName}`.toLowerCase().includes(text))
+      .filter((job) => query.text === undefined || matchesSearchText(job, query.text))
       .sort((left, right) => right.discoveredAt.getTime() - left.discoveredAt.getTime());
     return { jobs: matches.slice(query.offset, query.offset + query.limit), total: matches.length };
   }
@@ -210,12 +209,8 @@ export class PrismaJobRepository implements JobRepository {
     if (query.workMode !== undefined) and.push({ workMode: query.workMode });
     if (query.country !== undefined) and.push({ countries: { has: query.country } });
     if (query.text !== undefined) {
-      and.push({
-        OR: [
-          { title: { contains: query.text, mode: "insensitive" } },
-          { companyName: { contains: query.text, mode: "insensitive" } }
-        ]
-      });
+      const ids = await this.findIdsByText(query.text);
+      if (ids !== undefined) and.push({ id: { in: ids } });
     }
     const where: Prisma.JobWhereInput = { AND: and };
     const [rows, total] = await Promise.all([
@@ -223,6 +218,36 @@ export class PrismaJobRepository implements JobRepository {
       this.prisma.job.count({ where })
     ]);
     return { jobs: rows.map(toCanonicalJob), total };
+  }
+
+  /** Ids whose title, company or location match every search word; undefined when there is nothing to search. */
+  private async findIdsByText(text: string): Promise<string[] | undefined> {
+    const search = parseSearchText(text);
+    if (search.words.length === 0) return undefined;
+    // \m anchors at a word start, so "rtl" finds "RTL Design" but not "Portland".
+    const haystack = Prisma.sql`("title" || ' ' || "companyName" || ' ' || ARRAY_TO_STRING("locations", ' '))`;
+    const everyWord = Prisma.join(
+      search.words.map((alternatives) => Prisma.sql`${haystack} ~* ${wordStartPattern(alternatives)}`),
+      " AND "
+    );
+    const inField =
+      search.fields.length === 0
+        ? Prisma.sql`FALSE`
+        : Prisma.sql`("niches" && ARRAY[${Prisma.join(search.fields)}]::TEXT[] AND ${
+            search.otherWords.length === 0
+              ? Prisma.sql`TRUE`
+              : Prisma.join(
+                  search.otherWords.map((alternatives) => Prisma.sql`${haystack} ~* ${wordStartPattern(alternatives)}`),
+                  " AND "
+                )
+          })`;
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "Job"
+      WHERE ("expiresAt" IS NULL OR "expiresAt" > NOW()) AND ((${everyWord}) OR ${inField})
+      ORDER BY "discoveredAt" DESC
+      LIMIT ${maximumSearchMatches}
+    `;
+    return rows.map((row) => row.id);
   }
 
   async countByNiche(): Promise<Map<string, number>> {
@@ -352,7 +377,10 @@ export function buildCandidateWhere(profile: CareerProfile): Prisma.JobWhereInpu
   ];
 
   if (profile.domain !== "GENERAL") {
-    and.push({ domains: { has: profile.domain as PrismaProfileDomain } });
+    // Same rule as isStrictProfileMatch: the right domain, or a title in a target role's field.
+    const fields = [...new Set(profile.preferredRoles.flatMap(specializationsForRole))];
+    const inDomain = { domains: { has: profile.domain as PrismaProfileDomain } };
+    and.push(fields.length === 0 ? inDomain : { OR: [inDomain, { niches: { hasSome: fields } }] });
   }
   if (profile.includeInternationalRoles !== true) {
     // Empty means "not backfilled yet": let the domain layer decide those rows.
@@ -361,7 +389,7 @@ export function buildCandidateWhere(profile: CareerProfile): Prisma.JobWhereInpu
     });
   }
   if (profile.preferredNiches !== undefined && profile.preferredNiches.length > 0) {
-    and.push({ niches: { hasSome: profile.preferredNiches } });
+    for (const group of splitTagSelection(profile.preferredNiches)) and.push({ niches: { hasSome: group } });
   }
   if (profile.experienceMonths < 48) {
     and.push({ seniority: { not: "SENIOR" } });
@@ -379,6 +407,48 @@ export function buildCandidateWhere(profile: CareerProfile): Prisma.JobWhereInpu
   }
 
   return { AND: and };
+}
+
+// Bounded so the follow-up "id IN (...)" stays well under Postgres' parameter limit.
+const maximumSearchMatches = 5000;
+
+export interface SearchText {
+  /** Every word must match; each entry lists accepted spellings of one word. */
+  words: string[][];
+  /** Fields of work the query names ("rtl", "firmware engineer"). */
+  fields: string[];
+  /** Words left over once the field is recognised: places and companies. */
+  otherWords: string[][];
+}
+
+const searchNoise = new Set(["job", "jobs", "in", "at", "for", "the", "and", "role", "roles", "engineer", "engineers"]);
+
+export function parseSearchText(text: string): SearchText {
+  const tokens = normalizeText(text).split(" ").filter((token) => token.length > 0).slice(0, 8);
+  const meaningful = tokens.filter((token) => !searchNoise.has(token));
+  const used = meaningful.length > 0 ? meaningful : tokens;
+  const spell = (token: string): string[] => placeAliases(token);
+  // A word belongs to the field when removing it changes which fields are recognised.
+  const fields: string[] = specializationsForRole(tokens.join(" "));
+  const otherWords = fields.length === 0
+    ? []
+    : used.filter((token) => {
+        const without = specializationsForRole(tokens.filter((other) => other !== token).join(" "));
+        return without.length === fields.length && specializationsForRole(token).length === 0;
+      });
+  return { words: used.map(spell), fields, otherWords: otherWords.map(spell) };
+}
+
+function wordStartPattern(alternatives: string[]): string {
+  const escaped = alternatives.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return String.raw`\m(${escaped.join("|")})`;
+}
+
+export function matchesSearchText(job: Pick<CanonicalJob, "title" | "companyName" | "locations" | "niches">, text: string): boolean {
+  const search = parseSearchText(text);
+  const haystack = ` ${normalizeText(`${job.title} ${job.companyName} ${job.locations.join(" ")}`)}`;
+  const hasAll = (words: string[][]): boolean => words.every((alternatives) => alternatives.some((word) => haystack.includes(` ${word}`)));
+  return hasAll(search.words) || (search.fields.some((field) => (job.niches ?? []).includes(field)) && hasAll(search.otherWords));
 }
 
 function normalizeJobUrls(input: CreateJobInput): CreateJobInput {
