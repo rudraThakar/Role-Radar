@@ -278,13 +278,10 @@ describe("catalog match alerts", () => {
       assert.equal((await notificationRepository.listForUser("user_1"))[0]?.jobCount, 1);
     });
 
-    it("sends nothing when neither the slice nor the watches found a new job", async () => {
-      const { service, calls } = await setup(0);
-      const summary = await service.runFreshnessTick(120_000);
-
-      assert.equal(calls.findSince, 0);
-      assert.equal(summary.profilesChecked, 1);
-      assert.equal(summary.notificationsCreated, 0);
+    it("alerts once about a recent job that something other than this tick found", async () => {
+      const { service } = await setup(0);
+      assert.equal((await service.runFreshnessTick(120_000)).notificationsCreated, 1);
+      assert.equal((await service.runFreshnessTick(120_000)).notificationsCreated, 0);
     });
   });
 });

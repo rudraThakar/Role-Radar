@@ -10,7 +10,7 @@ ATS products are not global job aggregators. Their public endpoints are company-
 
 ## 2. User company watches
 
-A company watch belongs to one user profile. It is useful when the user wants extra monitoring for a company that is not in the global catalog. CSV import remains the practical way to add many watches. Scheduled discovery checks due watches in addition to the shared catalog.
+Users follow favourite companies per profile (`CompanyWatch`), optionally with roles for that company; without roles the profile's own roles apply. A company already in the catalog is followed by name alone (`GET /api/v1/public/companies?q=` lists them) and is never fetched a second time. Any other company needs its careers link: it is checked right away, and a page with no readable jobs is reported as not tracked. Jobs at followed companies are listed with `favorites=true` on the recommendations endpoint, and `GET /api/v1/feed` merges all of a user's profiles. CSV import remains the practical way to add many watches. Scheduled discovery checks due watches in addition to the shared catalog.
 
 ## Matching flow
 
@@ -59,7 +59,9 @@ Each job records the `sourceId` that last saw it. After a complete scan of a Gre
 
 Jobs carry `niches` (remote, web3, climate, AI, fintech, healthtech, cybersecurity, edtech, gaming, space, open source). Tags come from three places: the source (`apps/api/src/discovery/niche-sources.ts` marks niche company boards and tags existing catalog sources), the job's work mode (`REMOTE`), and a text classifier (`packages/domain/src/niches.ts`: a strong term in the title/company, or three distinct terms in the description). A profile with `preferredNiches` only sees jobs tagged with at least one of them. Anyone can browse without an account at `/boards` and `/boards/web3` (API: `GET /api/v1/public/niches`, `GET /api/v1/public/jobs?niche=&q=&workMode=&offset=`).
 
-To add a niche, extend `jobNiches` and `nicheTerms` in `niches.ts`, add the option to `nicheOptions` in `App.tsx`, and add verified boards to `niche-sources.ts`.
+To add an industry niche, extend `jobNiches` and `nicheTerms` in `niches.ts` and add verified boards to `niche-sources.ts`.
+
+Fields of work (RTL design, verification, embedded, power systems and so on) live in `packages/domain/src/specializations.ts` and are read from job titles only. The same list drives profile matching, the niche picker and search, so adding a rule there is enough. Within a group, choices are alternatives; an industry niche and a field together must both match. Stored jobs are retagged by `reclassify` on deploy.
 
 ## Aggregator (Adzuna)
 

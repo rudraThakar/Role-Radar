@@ -23,6 +23,8 @@ export interface FreshnessTickSummary extends ScheduledDiscoverySummary {
   sourcesScanned: number;
 }
 
+const alertLookbackMs = 6 * 60 * 60 * 1000;
+
 export class ScheduledDiscoveryService {
   constructor(
     private readonly profileRepository: ProfileRepository,
@@ -96,10 +98,23 @@ export class ScheduledDiscoveryService {
       summary.updated += watchSummary.updated;
       summary.failed += watchSummary.failed;
     }
-    if (summary.created === 0) return;
 
-    const newJobs = await this.jobRepository.findDiscoveredSince(startedAt);
+    // Look back past this run: jobs found by a user's own scan, or by a run cut
+    // short by a restart, still have to reach everyone they match.
+    const recentJobs = await this.jobRepository.findDiscoveredSince(
+      new Date(Math.min(startedAt.getTime(), now.getTime() - alertLookbackMs))
+    );
+    if (recentJobs.length === 0 && summary.created === 0) return;
+
+    const lastAlerts = new Map<string, number>();
+    for (const userId of new Set(owned.map((entry) => entry.userId))) {
+      for (const { profileId, createdAt } of await this.notificationRepository.listForUser(userId)) {
+        lastAlerts.set(profileId, Math.max(lastAlerts.get(profileId) ?? 0, createdAt.getTime()));
+      }
+    }
     for (const { userId, profile } of owned) {
+      const lastAlert = lastAlerts.get(profile.id) ?? 0;
+      const newJobs = recentJobs.filter((job) => job.discoveredAt.getTime() > lastAlert);
       const watches = (await this.companyWatchRepository?.findForProfile(userId, profile.id)) ?? [];
       const atFavorites = newJobs.filter((job) =>
         watches.some(

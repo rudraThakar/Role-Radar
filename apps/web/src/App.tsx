@@ -33,10 +33,13 @@ import {
   createProfile,
   createResume,
   deleteCompanyWatch,
+  deleteProfile,
   discoverProfileJobs,
+  listCompanies,
   listCompanyWatches,
   listJobStates,
   listProfiles,
+  listPublicNiches,
   listRecommendations,
   listResumes,
   listResumeSkillSuggestions,
@@ -54,13 +57,16 @@ import {
   type AuthResult,
   type ApplicationStage,
   type CareerProfile,
+  type CatalogCompany,
   type CompanyWatch,
   type CreateCompanyWatchInput,
   type CreateProfileInput,
   type DiscoverySummary,
+  type FavoriteCompanySummary,
   type Job,
   type JobState,
   type JobStateRecord,
+  type NicheSummary,
   type ProfileTargetSuggestion,
   type Recommendation,
   type Resume,
@@ -68,9 +74,17 @@ import {
   type WatchCheckSummary
   , type UserNotification
 } from "./api.js";
+import { NichePicker } from "./NichePicker.js";
 
-const tabs = ["ALL", "SAVED", "APPLIED", "HIDDEN"] as const;
-const workspaceViews = ["JOBS", "PROFILE", "SOURCES"] as const;
+const tabs = ["ALL", "FAVORITES", "SAVED", "APPLIED", "HIDDEN"] as const;
+const tabLabels: Record<(typeof tabs)[number], string> = {
+  ALL: "All matches",
+  FAVORITES: "My companies",
+  SAVED: "Saved",
+  APPLIED: "Applied",
+  HIDDEN: "Hidden"
+};
+const workspaceViews = ["JOBS", "COMPANIES", "PROFILE", "RESUME"] as const;
 const profileDomains = [
   "SOFTWARE",
   "DIGITAL_HARDWARE",
@@ -91,19 +105,6 @@ const profileDomains = [
   "GENERAL"
 ] as const;
 const workModes = ["ONSITE", "HYBRID", "REMOTE"] as const;
-const nicheOptions: Array<[string, string]> = [
-  ["REMOTE", "Remote"],
-  ["WEB3", "Web3"],
-  ["CLIMATE", "Climate"],
-  ["AI", "AI"],
-  ["FINTECH", "Fintech"],
-  ["HEALTHTECH", "Healthtech"],
-  ["CYBERSECURITY", "Security"],
-  ["EDTECH", "Edtech"],
-  ["GAMING", "Gaming"],
-  ["SPACE", "Space"],
-  ["OPEN_SOURCE", "Open source"]
-];
 const employmentTypes = ["FULL_TIME", "INTERNSHIP", "CONTRACT", "PART_TIME"] as const;
 const seniorityFilters = ["FRESHER", "ENTRY_LEVEL", "MID_LEVEL", "SENIOR"] as const;
 const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
@@ -116,6 +117,7 @@ type DisplayItem =
   | { kind: "recommendation"; recommendation: Recommendation }
   | { kind: "state"; stateRecord: JobStateRecord };
 type ProfileFormState = {
+  name: string;
   domain: string;
   experienceMonths: string;
   graduationYear: string;
@@ -129,6 +131,7 @@ type ProfileFormState = {
   seeksEmploymentTypes: string[];
 };
 type JobFilters = {
+  q: string;
   domain: string;
   location: string;
   seniority: string;
@@ -138,8 +141,8 @@ type JobFilters = {
 type CompanyWatchFormState = {
   companyName: string;
   careersUrl: string;
-  websiteUrl: string;
-  checkCadenceDays: string;
+  roles: string;
+  applyToAllProfiles: boolean;
 };
 type AuthMode = "SIGN_IN" | "REGISTER";
 
@@ -157,24 +160,27 @@ declare global {
 }
 
 const emptyProfileForm: ProfileFormState = {
+  name: "",
   domain: "SOFTWARE",
   experienceMonths: "0",
   graduationYear: "",
   preferredRoles: "",
   preferredLocations: "",
-  preferredWorkModes: [],
+  // Excluding on-site by default would silently hide most hardware and lab jobs.
+  preferredWorkModes: ["ONSITE", "HYBRID", "REMOTE"],
   preferredNiches: [],
   citizenshipCountry: "India",
   includeInternationalRoles: false,
   skills: "",
-  seeksEmploymentTypes: []
+  seeksEmploymentTypes: ["FULL_TIME"]
 };
 const emptyCompanyWatchForm: CompanyWatchFormState = {
   companyName: "",
   careersUrl: "",
-  websiteUrl: "",
-  checkCadenceDays: "1"
+  roles: "",
+  applyToAllProfiles: false
 };
+const emptyJobFilters: JobFilters = { q: "", domain: "", location: "", seniority: "", workMode: "", companyType: "" };
 
 export function App(): JSX.Element {
   const [authMode, setAuthMode] = useState<AuthMode>("SIGN_IN");
@@ -190,7 +196,7 @@ export function App(): JSX.Element {
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const recommendationRequestRef = useRef(0);
   const selectedProfileRef = useRef<string | null>(null);
-  const feedCacheRef = useRef(new Map<string, { recommendations: Recommendation[]; stateRecords: JobStateRecord[]; nextOffset: number | null; total: number | null }>());
+  const feedCacheRef = useRef(new Map<string, { recommendations: Recommendation[]; stateRecords: JobStateRecord[]; nextOffset: number | null; total: number | null; companies: FavoriteCompanySummary[] }>());
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [companyWatches, setCompanyWatches] = useState<CompanyWatch[]>([]);
   const [companyWatchForm, setCompanyWatchForm] = useState<CompanyWatchFormState>(emptyCompanyWatchForm);
@@ -207,13 +213,12 @@ export function App(): JSX.Element {
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("JOBS");
   const [profileForm, setProfileForm] = useState<ProfileFormState>(emptyProfileForm);
   const [isCreatingProfile, setIsCreatingProfile] = useState(false);
-  const [jobFilters, setJobFilters] = useState<JobFilters>({
-    companyType: "",
-    domain: "",
-    location: "",
-    seniority: "",
-    workMode: ""
-  });
+  const [jobFilters, setJobFilters] = useState<JobFilters>(emptyJobFilters);
+  const [showCombined, setShowCombined] = useState(false);
+  const [favoriteCompanies, setFavoriteCompanies] = useState<FavoriteCompanySummary[]>([]);
+  const [nicheOptions, setNicheOptions] = useState<NicheSummary[]>([]);
+  const [catalog, setCatalog] = useState<CatalogCompany[]>([]);
+  const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [applicationDrafts, setApplicationDrafts] = useState<Record<string, { applicationStage: ApplicationStage; applicationNotes: string }>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [isScanningJobs, setIsScanningJobs] = useState(false);
@@ -335,11 +340,7 @@ export function App(): JSX.Element {
   }
 
   function startCreatingProfile(): void {
-    setProfileForm({
-      ...emptyProfileForm,
-      preferredWorkModes: ["HYBRID", "REMOTE"],
-      seeksEmploymentTypes: ["FULL_TIME"]
-    });
+    setProfileForm(emptyProfileForm);
     setIsCreatingProfile(true);
     setWorkspaceView("PROFILE");
     setError(null);
@@ -353,7 +354,8 @@ export function App(): JSX.Element {
     const requestId = recommendationRequestRef.current + 1;
     recommendationRequestRef.current = requestId;
     const tab = activeTab;
-    const cacheKey = `${profileId}:${tab}:${JSON.stringify(jobFilters)}`;
+    const scope = showCombined ? null : profileId;
+    const cacheKey = `${scope ?? "combined"}:${tab}:${JSON.stringify(jobFilters)}`;
     const cached = feedCacheRef.current.get(cacheKey);
 
     if (cached === undefined) {
@@ -365,16 +367,34 @@ export function App(): JSX.Element {
       setStateRecords(cached.stateRecords);
       setNextOffset(cached.nextOffset);
       setTotalMatches(cached.total);
+      setFavoriteCompanies(cached.companies);
     }
     setError(null);
 
     try {
-      let next: { recommendations: Recommendation[]; stateRecords: JobStateRecord[]; nextOffset: number | null; total: number | null };
-      if (tab === "ALL") {
-        const result = await listRecommendations(auth.accessToken, profileId, 0, 100, jobFilters);
-        next = { recommendations: result.data, stateRecords: [], nextOffset: result.page.nextOffset, total: result.page.total };
+      let next: {
+        recommendations: Recommendation[];
+        stateRecords: JobStateRecord[];
+        nextOffset: number | null;
+        total: number | null;
+        companies: FavoriteCompanySummary[];
+      };
+      if (tab === "ALL" || tab === "FAVORITES") {
+        const result = await listRecommendations(auth.accessToken, scope, 0, 100, jobFilters, tab === "FAVORITES");
+        next = {
+          recommendations: result.data,
+          stateRecords: [],
+          nextOffset: result.page.nextOffset,
+          total: result.page.total,
+          companies: result.companies ?? []
+        };
       } else {
-        next = { recommendations: [], stateRecords: await listJobStates(auth.accessToken, profileId, tab), nextOffset: null, total: null };
+        const sources = scope === null ? profiles.map((profile) => profile.id) : [scope];
+        const records = await Promise.all(
+          sources.map(async (id) => (await listJobStates(auth.accessToken, id, tab)).map((record) => ({ ...record, profileId: id })))
+        );
+        const byJob = new Map(records.flat().map((record) => [record.job.id, record]));
+        next = { recommendations: [], stateRecords: [...byJob.values()], nextOffset: null, total: null, companies: [] };
       }
       feedCacheRef.current.set(cacheKey, next);
       if (recommendationRequestRef.current !== requestId) return;
@@ -382,6 +402,7 @@ export function App(): JSX.Element {
       setStateRecords(next.stateRecords);
       setNextOffset(next.nextOffset);
       setTotalMatches(next.total);
+      setFavoriteCompanies(next.companies);
     } catch (caughtError) {
       if (recommendationRequestRef.current !== requestId) return;
       setError(caughtError instanceof Error ? caughtError.message : "Could not load recommendations");
@@ -394,12 +415,19 @@ export function App(): JSX.Element {
     if (auth === null || selectedProfileId === null || nextOffset === null || isLoadingMore) return;
     setIsLoadingMore(true);
     try {
-      const result = await listRecommendations(auth.accessToken, selectedProfileId, nextOffset, 100, jobFilters);
+      const result = await listRecommendations(
+        auth.accessToken,
+        showCombined ? null : selectedProfileId,
+        nextOffset,
+        100,
+        jobFilters,
+        activeTab === "FAVORITES"
+      );
       setRecommendations((current) => [...current, ...result.data]);
       setNextOffset(result.page.nextOffset);
       setTotalMatches(result.page.total);
       setVisibleLimit((current) => current + result.data.length);
-      feedCacheRef.current.delete(`${selectedProfileId}:${activeTab}:${JSON.stringify(jobFilters)}`);
+      feedCacheRef.current.clear();
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not load more jobs");
     } finally {
@@ -511,6 +539,7 @@ export function App(): JSX.Element {
 
     try {
       const updateInput: Parameters<typeof updateProfile>[2] = {
+        ...(profileForm.name.trim().length === 0 ? {} : { name: profileForm.name.trim() }),
         domain: profileForm.domain,
         experienceMonths: parseRequiredNumber(profileForm.experienceMonths, "Experience"),
         preferredRoles: splitCsv(profileForm.preferredRoles),
@@ -539,6 +568,32 @@ export function App(): JSX.Element {
     }
   }
 
+  async function handleDeleteProfile(): Promise<void> {
+    if (auth === null || selectedProfileId === null) return;
+    setIsLoading(true);
+    setError(null);
+    try {
+      await deleteProfile(auth.accessToken, selectedProfileId);
+      const remaining = profiles.filter((profile) => profile.id !== selectedProfileId);
+      feedCacheRef.current.clear();
+      setProfiles(remaining);
+      setSelectedProfileId(remaining[0]?.id ?? null);
+      if (remaining.length < 2) setShowCombined(false);
+      if (remaining.length === 0) {
+        setRecommendations([]);
+        setStateRecords([]);
+        setCompanyWatches([]);
+        setResumes([]);
+        setProfileForm(emptyProfileForm);
+      }
+    } catch (caughtError) {
+      setError(caughtError instanceof Error ? caughtError.message : "Could not delete profile");
+    } finally {
+      setIsConfirmingDelete(false);
+      setIsLoading(false);
+    }
+  }
+
   async function handleCreateProfile(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (auth === null) return;
@@ -547,12 +602,13 @@ export function App(): JSX.Element {
     setError(null);
 
     try {
-      const input = buildProfileInput(profileForm, profileForm.preferredRoles.split(",")[0]?.trim() || "My Role");
+      const input = buildProfileInput(profileForm, profileForm.name.trim() || profileForm.preferredRoles.split(",")[0]?.trim() || "My Role");
       const profile = await createProfile(auth.accessToken, input);
       setProfiles((currentProfiles) => [...currentProfiles, profile]);
       setSelectedProfileId(profile.id);
       setIsCreatingProfile(false);
-      setWorkspaceView("SOURCES");
+      setShowCombined(false);
+      setWorkspaceView("JOBS");
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not create profile");
     } finally {
@@ -568,15 +624,25 @@ export function App(): JSX.Element {
     setError(null);
 
     try {
+      const isKnown = findCatalogCompany(catalog, companyWatchForm.companyName) !== undefined;
       await createCompanyWatch(auth.accessToken, selectedProfileId, {
         companyName: companyWatchForm.companyName,
-        careersUrl: companyWatchForm.careersUrl,
-        ...(companyWatchForm.websiteUrl.trim().length === 0 ? {} : { websiteUrl: companyWatchForm.websiteUrl }),
-        checkCadenceDays: parseRequiredNumber(companyWatchForm.checkCadenceDays, "Check cadence")
+        ...(isKnown || companyWatchForm.careersUrl.trim().length === 0 ? {} : { careersUrl: companyWatchForm.careersUrl.trim() }),
+        roles: splitCsv(companyWatchForm.roles),
+        applyToAllProfiles: companyWatchForm.applyToAllProfiles,
+        checkCadenceDays: 1
       });
       setCompanyWatchForm(emptyCompanyWatchForm);
-      setLastWatchCheckSummary(null);
+      feedCacheRef.current.clear();
       await refreshCompanyWatches(selectedProfileId);
+      // A page we have never read is checked right away, so the user learns now whether it can be tracked.
+      if (!isKnown) {
+        setLastWatchCheckSummary(await checkCompanyWatches(auth.accessToken, selectedProfileId));
+        await refreshCompanyWatches(selectedProfileId);
+      } else {
+        setLastWatchCheckSummary(null);
+      }
+      await refreshRecommendations(selectedProfileId);
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not add company");
     } finally {
@@ -612,6 +678,7 @@ export function App(): JSX.Element {
 
     try {
       await deleteCompanyWatch(auth.accessToken, selectedProfileId, watchId);
+      feedCacheRef.current.clear();
       setLastWatchCheckSummary(null);
       await refreshCompanyWatches(selectedProfileId);
     } catch (caughtError) {
@@ -701,14 +768,17 @@ export function App(): JSX.Element {
     }
   }
 
-  async function updateJobState(jobId: string, state: Exclude<JobState, "VIEWED">): Promise<void> {
+  async function updateJobState(jobId: string, profileIds: string[], state: Exclude<JobState, "VIEWED">): Promise<void> {
     if (auth === null || selectedProfileId === null) return;
 
     setIsLoading(true);
     setError(null);
 
     try {
-      await setJobState(auth.accessToken, selectedProfileId, jobId, state);
+      // Hiding applies to every profile that matched; saving and applying are tracked once.
+      const targets = state === "HIDDEN" ? profileIds : profileIds.slice(0, 1);
+      await Promise.all(targets.map((profileId) => setJobState(auth.accessToken, profileId, jobId, state)));
+      feedCacheRef.current.clear();
       await refreshRecommendations(selectedProfileId);
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not update job state");
@@ -716,14 +786,15 @@ export function App(): JSX.Element {
     }
   }
 
-  async function resetJobState(jobId: string): Promise<void> {
+  async function resetJobState(jobId: string, profileIds: string[]): Promise<void> {
     if (auth === null || selectedProfileId === null) return;
 
     setIsLoading(true);
     setError(null);
 
     try {
-      await clearJobState(auth.accessToken, selectedProfileId, jobId);
+      await Promise.all(profileIds.map((profileId) => clearJobState(auth.accessToken, profileId, jobId).catch(ignoreMissingState)));
+      feedCacheRef.current.clear();
       await refreshRecommendations(selectedProfileId);
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not clear job state");
@@ -731,7 +802,7 @@ export function App(): JSX.Element {
     }
   }
 
-  async function saveApplicationTracking(jobId: string): Promise<void> {
+  async function saveApplicationTracking(jobId: string, profileId: string): Promise<void> {
     if (auth === null || selectedProfileId === null) return;
 
     const draft = applicationDrafts[jobId];
@@ -741,7 +812,7 @@ export function App(): JSX.Element {
     setError(null);
 
     try {
-      await updateJobApplication(auth.accessToken, selectedProfileId, jobId, draft);
+      await updateJobApplication(auth.accessToken, profileId, jobId, draft);
       await refreshRecommendations(selectedProfileId);
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Could not save application tracking");
@@ -751,8 +822,18 @@ export function App(): JSX.Element {
   }
 
   useEffect(() => {
+    if (auth === null) return;
+    listPublicNiches().then(setNicheOptions).catch(() => undefined);
+    listCompanies().then(setCatalog).catch(() => undefined);
+  }, [auth]);
+
+  useEffect(() => {
+    setIsConfirmingDelete(false);
+  }, [selectedProfileId, workspaceView]);
+
+  useEffect(() => {
     setVisibleLimit(50);
-  }, [selectedProfileId, activeTab, jobFilters]);
+  }, [selectedProfileId, activeTab, jobFilters, showCombined]);
 
   useEffect(() => {
     if (selectedProfileId !== null) {
@@ -760,12 +841,12 @@ export function App(): JSX.Element {
       void refreshResumes(selectedProfileId);
       void refreshCompanyWatches(selectedProfileId);
     }
-  }, [selectedProfileId, activeTab]);
+  }, [selectedProfileId, activeTab, showCombined]);
 
   // Filters are applied on the server so they cover every match, not only the
   // pages already loaded. Debounced because the location box is free text.
   useEffect(() => {
-    if (selectedProfileId === null || activeTab !== "ALL") return;
+    if (selectedProfileId === null || (activeTab !== "ALL" && activeTab !== "FAVORITES")) return;
     const timer = window.setTimeout(() => void refreshRecommendations(selectedProfileId), 300);
     return () => window.clearTimeout(timer);
   }, [jobFilters]);
@@ -774,7 +855,7 @@ export function App(): JSX.Element {
     if (selectedProfile !== null && !isCreatingProfile) {
       setProfileForm(toProfileFormState(selectedProfile));
       setSelectedResumeFile(null);
-      setJobFilters({ domain: "", location: "", seniority: "", workMode: "", companyType: "" });
+      setJobFilters(emptyJobFilters);
     }
   }, [selectedProfile, isCreatingProfile]);
 
@@ -831,10 +912,15 @@ export function App(): JSX.Element {
   }, [auth, isRestoringAuth]);
 
   const displayItems: DisplayItem[] =
-    activeTab === "ALL"
+    activeTab === "ALL" || activeTab === "FAVORITES"
       ? recommendations.map((recommendation) => ({ kind: "recommendation", recommendation }))
       : stateRecords.map((stateRecord) => ({ kind: "state", stateRecord }));
-  const filteredDisplayItems = displayItems.filter((item) => matchesJobFilters(getDisplayJob(item), jobFilters));
+  const filteredDisplayItems = displayItems.filter(
+    (item) =>
+      matchesJobFilters(getDisplayJob(item), jobFilters) &&
+      // The server already searched the match lists; saved lists are searched here.
+      (item.kind === "recommendation" || matchesSearchWords(getDisplayJob(item), jobFilters.q))
+  );
   const visibleEligibleCount = filteredDisplayItems.filter(
     (item) => item.kind === "recommendation" && item.recommendation.eligibility === "ELIGIBLE"
   ).length;
@@ -842,6 +928,10 @@ export function App(): JSX.Element {
     activeTab === "SAVED"
       ? stateRecords.length
       : recommendations.filter((recommendation) => recommendation.state === "SAVED").length;
+  // Company, profile and resume pages always edit one profile.
+  const isCombinedView = showCombined && workspaceView === "JOBS";
+  const nicheLabel = new Map(nicheOptions.map((option) => [option.niche, option.label]));
+  const knownCompany = findCatalogCompany(catalog, companyWatchForm.companyName);
   const showCreateProfilePanel = profiles.length === 0 || isCreatingProfile;
 
   if (isRestoringAuth) {
@@ -1045,8 +1135,8 @@ export function App(): JSX.Element {
         <header className="topbar">
           <div>
             <p className="eyebrow">Recommendations</p>
-            <h2>{selectedProfile?.name ?? "Create your first profile"}</h2>
-            {selectedProfile !== null && (
+            <h2>{isCombinedView ? "All profiles" : (selectedProfile?.name ?? "Create your first profile")}</h2>
+            {selectedProfile !== null && !isCombinedView && (
               <p className="topbar-subtitle">
                 {formatDomain(selectedProfile.domain)} · {selectedProfile.experienceMonths} months experience
               </p>
@@ -1058,7 +1148,7 @@ export function App(): JSX.Element {
                 className="icon-button"
                 disabled={selectedProfileId === null || isLoading}
                 onClick={() => selectedProfileId !== null && void refreshRecommendations(selectedProfileId)}
-                title="Reload stored jobs"
+                title="Reload jobs"
                 type="button"
               >
                 <RefreshCw size={18} aria-hidden="true" />
@@ -1070,7 +1160,7 @@ export function App(): JSX.Element {
                 type="button"
               >
                 <Radar size={16} aria-hidden="true" />
-                {isScanningJobs ? "Scanning jobs..." : "Scan jobs"}
+                {isScanningJobs ? "Checking for new jobs..." : "Check for new jobs"}
               </button>
             </div>
           )}
@@ -1083,8 +1173,8 @@ export function App(): JSX.Element {
                 <p className="eyebrow">{profiles.length === 0 ? "First profile" : "New role profile"}</p>
                 <h3>{profiles.length === 0 ? "Create your role radar" : "Add another target role"}</h3>
                 <p className="section-copy">
-                  Define the role, location, and experience rules first. After this, upload a resume and add watched
-                  companies for this specific profile.
+                  Define the role, location, and experience rules first. After this, follow your
+                  favourite companies and upload a resume for this specific profile.
                 </p>
               </div>
               {profiles.length > 0 && (
@@ -1105,11 +1195,20 @@ export function App(): JSX.Element {
             <form onSubmit={(event) => void handleCreateProfile(event)}>
               <div className="form-grid">
                 <label>
-                  Target role
+                  Target roles
                   <input
-                    placeholder="Backend Engineer"
+                    required
+                    placeholder="RTL Design Engineer, Verification Engineer"
                     value={profileForm.preferredRoles}
                     onChange={(event) => setProfileForm((current) => ({ ...current, preferredRoles: event.target.value }))}
+                  />
+                </label>
+                <label>
+                  Profile name
+                  <input
+                    placeholder="Optional; defaults to the first role"
+                    value={profileForm.name}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, name: event.target.value }))}
                   />
                 </label>
                 <label>
@@ -1173,23 +1272,13 @@ export function App(): JSX.Element {
                   />
                 </label>
               </div>
-              <div className="toggle-group" aria-label="Niches (only show jobs in these niches)">
-                {nicheOptions.map(([niche, label]) => (
-                  <label key={niche}>
-                    <input
-                      checked={profileForm.preferredNiches.includes(niche)}
-                      onChange={() =>
-                        setProfileForm((current) => ({
-                          ...current,
-                          preferredNiches: toggleString(current.preferredNiches, niche)
-                        }))
-                      }
-                      type="checkbox"
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
+              <NichePicker
+                options={nicheOptions}
+                selected={profileForm.preferredNiches}
+                onToggle={(niche) =>
+                  setProfileForm((current) => ({ ...current, preferredNiches: toggleString(current.preferredNiches, niche) }))
+                }
+              />
               <div className="toggle-group" aria-label="Preferred work modes for new profile">
                 {workModes.map((mode) => (
                   <label key={mode}>
@@ -1248,11 +1337,27 @@ export function App(): JSX.Element {
 
         <section className="profile-strip" aria-label="Career profiles">
           <div className="profile-chips">
+            {profiles.length > 1 && (
+              <button
+                className={isCombinedView ? "profile-button active" : "profile-button"}
+                onClick={() => {
+                  setShowCombined(true);
+                  setWorkspaceView("JOBS");
+                }}
+                type="button"
+              >
+                <span>All profiles</span>
+                <small>One combined list</small>
+              </button>
+            )}
             {profiles.map((profile) => (
               <button
-                className={profile.id === selectedProfileId ? "profile-button active" : "profile-button"}
+                className={profile.id === selectedProfileId && !isCombinedView ? "profile-button active" : "profile-button"}
                 key={profile.id}
-                onClick={() => setSelectedProfileId(profile.id)}
+                onClick={() => {
+                  setShowCombined(false);
+                  setSelectedProfileId(profile.id);
+                }}
                 type="button"
               >
                 <span>{profile.name}</span>
@@ -1269,10 +1374,10 @@ export function App(): JSX.Element {
           <section className="metric-strip" aria-label="Profile status">
             <div>
               <span>Visible jobs</span>
-              <strong>{filteredDisplayItems.length}</strong>
+              <strong>{totalMatches ?? filteredDisplayItems.length}</strong>
             </div>
             <div>
-              <span>Eligible</span>
+              <span>Confirmed eligible</span>
               <strong>{visibleEligibleCount}</strong>
             </div>
             <div>
@@ -1280,7 +1385,7 @@ export function App(): JSX.Element {
               <strong>{savedCount}</strong>
             </div>
             <div>
-              <span>Watched</span>
+              <span>Companies</span>
               <strong>{companyWatches.length}</strong>
             </div>
           </section>
@@ -1312,12 +1417,12 @@ export function App(): JSX.Element {
               </div>
               <Bell size={18} aria-hidden="true" />
             </div>
-            {notifications.filter((notification) => notification.profileId === selectedProfile.id && notification.readAt === undefined).length === 0 ? (
-              <p className="section-copy">No unread matching-job alerts for this profile.</p>
+            {notifications.filter((notification) => (isCombinedView || notification.profileId === selectedProfile.id) && notification.readAt === undefined).length === 0 ? (
+              <p className="section-copy">No unread matching-job alerts.</p>
             ) : (
               <div className="notification-list">
                 {notifications
-                  .filter((notification) => notification.profileId === selectedProfile.id && notification.readAt === undefined)
+                  .filter((notification) => (isCombinedView || notification.profileId === selectedProfile.id) && notification.readAt === undefined)
                   .slice(0, 3)
                   .map((notification) => (
                     <div className="notification-item" key={notification.id}>
@@ -1351,6 +1456,13 @@ export function App(): JSX.Element {
               </div>
 
               <div className="form-grid">
+                <label>
+                  Profile name
+                  <input
+                    value={profileForm.name}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, name: event.target.value }))}
+                  />
+                </label>
                 <label>
                   Domain
                   <select
@@ -1417,23 +1529,13 @@ export function App(): JSX.Element {
                 </label>
               </div>
 
-              <div className="toggle-group" aria-label="Niches (only show jobs in these niches)">
-                {nicheOptions.map(([niche, label]) => (
-                  <label key={niche}>
-                    <input
-                      checked={profileForm.preferredNiches.includes(niche)}
-                      onChange={() =>
-                        setProfileForm((current) => ({
-                          ...current,
-                          preferredNiches: toggleString(current.preferredNiches, niche)
-                        }))
-                      }
-                      type="checkbox"
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
-              </div>
+              <NichePicker
+                options={nicheOptions}
+                selected={profileForm.preferredNiches}
+                onToggle={(niche) =>
+                  setProfileForm((current) => ({ ...current, preferredNiches: toggleString(current.preferredNiches, niche) }))
+                }
+              />
               <div className="toggle-group" aria-label="Preferred work modes">
                 {workModes.map((mode) => (
                   <label key={mode}>
@@ -1482,10 +1584,31 @@ export function App(): JSX.Element {
                 </label>
               </div>
             </form>
+            <div className="danger-row">
+              {isConfirmingDelete ? (
+                <>
+                  <span>
+                    Delete “{selectedProfile.name}”? Its saved jobs, applications, followed companies and resumes are removed for good.
+                  </span>
+                  <button className="danger-button" disabled={isLoading} onClick={() => void handleDeleteProfile()} type="button">
+                    <Trash2 size={15} aria-hidden="true" />
+                    Delete permanently
+                  </button>
+                  <button className="secondary-button" onClick={() => setIsConfirmingDelete(false)} type="button">
+                    Keep profile
+                  </button>
+                </>
+              ) : (
+                <button className="secondary-button" onClick={() => setIsConfirmingDelete(true)} type="button">
+                  <Trash2 size={15} aria-hidden="true" />
+                  Delete this profile
+                </button>
+              )}
+            </div>
           </section>
         )}
 
-        {selectedProfile !== null && workspaceView === "SOURCES" && (
+        {selectedProfile !== null && workspaceView === "RESUME" && (
           <section className="resume-panel">
             <div className="resume-card-main">
               <div className="resume-current">
@@ -1592,23 +1715,8 @@ export function App(): JSX.Element {
           </section>
         )}
 
-        {selectedProfile !== null && workspaceView === "SOURCES" && (
+        {selectedProfile !== null && workspaceView === "COMPANIES" && (
           <section className="watch-panel">
-            <div className="discovery-callout">
-              <div>
-                <p className="eyebrow">Platform discovery</p>
-                <h3>Update the shared jobs catalog</h3>
-                <p>
-                  Scans active Greenhouse, Lever, Ashby, Workday, and career-page sources once. Jobs enter the shared
-                  catalog, then RoleRadar applies this profile's role, domain, experience, and location rules.
-                </p>
-              </div>
-              <button className="primary-button" disabled={isLoading} onClick={() => void handleDiscoverProfileJobs()} type="button">
-                <Radar size={15} aria-hidden="true" />
-                Scan job sources
-              </button>
-            </div>
-
             {lastDiscoverySummary !== null && (
               <div className="check-summary discovery-summary" role="status">
                 <div>
@@ -1618,6 +1726,8 @@ export function App(): JSX.Element {
                     {" "}
                     {lastDiscoverySummary.created} new and {lastDiscoverySummary.updated} updated match
                     {lastDiscoverySummary.created + lastDiscoverySummary.updated === 1 ? "" : "s"}.
+                    {" "}
+                    {lastDiscoverySummary.checked === 0 ? "Every source was already checked recently." : ""}
                     {" "}
                     {lastDiscoverySummary.globallyCreated} new posting
                     {lastDiscoverySummary.globallyCreated === 1 ? "" : "s"} added globally; {lastDiscoverySummary.skippedIneligible} did not match this profile.
@@ -1636,8 +1746,11 @@ export function App(): JSX.Element {
 
             <div className="section-heading">
               <div>
-                <p className="eyebrow">Companies</p>
-                <h3>Career pages to monitor</h3>
+                <p className="eyebrow">Favourite companies</p>
+                <h3>Companies you follow for {selectedProfile.name}</h3>
+                <p className="section-copy">
+                  Matching jobs at these companies appear under Jobs, “My companies”, and you are alerted to new ones.
+                </p>
               </div>
               <div className="section-actions">
                 <span className="count-pill">{companyWatches.length}</span>
@@ -1654,36 +1767,55 @@ export function App(): JSX.Element {
             </div>
 
             <form className="watch-form" onSubmit={(event) => void handleCreateCompanyWatch(event)}>
-              <input
-                aria-label="Company name"
-                placeholder="Company"
-                value={companyWatchForm.companyName}
-                onChange={(event) => setCompanyWatchForm((current) => ({ ...current, companyName: event.target.value }))}
-              />
-              <input
-                aria-label="Careers URL"
-                placeholder="Careers URL"
-                value={companyWatchForm.careersUrl}
-                onChange={(event) => setCompanyWatchForm((current) => ({ ...current, careersUrl: event.target.value }))}
-              />
-              <input
-                aria-label="Website URL"
-                placeholder="Website URL"
-                value={companyWatchForm.websiteUrl}
-                onChange={(event) => setCompanyWatchForm((current) => ({ ...current, websiteUrl: event.target.value }))}
-              />
-              <input
-                aria-label="Check cadence days"
-                min="1"
-                max="30"
-                type="number"
-                value={companyWatchForm.checkCadenceDays}
-                onChange={(event) =>
-                  setCompanyWatchForm((current) => ({ ...current, checkCadenceDays: event.target.value }))
-                }
-              />
-              <button className="secondary-button" disabled={isLoading} type="submit">
-                Add
+              <label>
+                Company
+                <input
+                  list="company-catalog"
+                  placeholder="Start typing: NVIDIA, Texas Instruments, Razorpay"
+                  required
+                  value={companyWatchForm.companyName}
+                  onChange={(event) => setCompanyWatchForm((current) => ({ ...current, companyName: event.target.value }))}
+                />
+                <datalist id="company-catalog">
+                  {catalog.map((company) => (
+                    <option key={company.companyName} value={company.companyName} />
+                  ))}
+                </datalist>
+              </label>
+              <label>
+                Roles there (optional)
+                <input
+                  placeholder={selectedProfile.preferredRoles.join(", ") || "Any role in this profile"}
+                  value={companyWatchForm.roles}
+                  onChange={(event) => setCompanyWatchForm((current) => ({ ...current, roles: event.target.value }))}
+                />
+              </label>
+              {companyWatchForm.companyName.trim().length > 1 && knownCompany === undefined && (
+                <label className="wide">
+                  Careers page link: we don’t scan this company yet
+                  <input
+                    placeholder="https://company.com/careers"
+                    required
+                    value={companyWatchForm.careersUrl}
+                    onChange={(event) => setCompanyWatchForm((current) => ({ ...current, careersUrl: event.target.value }))}
+                  />
+                </label>
+              )}
+              {profiles.length > 1 && (
+                <label className="inline-check wide">
+                  <input
+                    checked={companyWatchForm.applyToAllProfiles}
+                    onChange={() =>
+                      setCompanyWatchForm((current) => ({ ...current, applyToAllProfiles: !current.applyToAllProfiles }))
+                    }
+                    type="checkbox"
+                  />
+                  <span>Follow on all my profiles</span>
+                </label>
+              )}
+              <button className="primary-button" disabled={isLoading} type="submit">
+                <Plus size={15} aria-hidden="true" />
+                Follow
               </button>
             </form>
 
@@ -1724,7 +1856,7 @@ export function App(): JSX.Element {
             {companyWatches.length === 0 ? (
               <div className="inline-empty">
                 <Building2 size={18} aria-hidden="true" />
-                <span>No companies added for this profile yet.</span>
+                <span>You don’t follow any companies on this profile yet.</span>
               </div>
             ) : (
               <div className="watch-list">
@@ -1733,15 +1865,18 @@ export function App(): JSX.Element {
                     <div>
                       <strong>{watch.companyName}</strong>
                       <a href={watch.careersUrl} rel="noreferrer" target="_blank">
-                        {watch.careersUrl}
+                        Careers page
                       </a>
                       <small>
                         <Clock3 size={12} aria-hidden="true" />
-                        Every {watch.checkCadenceDays} day{watch.checkCadenceDays === 1 ? "" : "s"}
-                        {watch.lastCheckedAt === undefined ? "" : ` · Checked ${formatDate(watch.lastCheckedAt)}`}
-                        {(watch.consecutiveFailures ?? 0) === 0
-                          ? ""
-                          : ` · ${watch.consecutiveFailures} failed check${watch.consecutiveFailures === 1 ? "" : "s"}`}
+                        Roles: {(watch.roles ?? []).length > 0 ? (watch.roles ?? []).join(", ") : "same as this profile"}
+                        {findCatalogCompany(catalog, watch.companyName) !== undefined && watch.lastError === undefined
+                          ? " · Scanned automatically"
+                          : watch.lastSuccessAt === undefined
+                          ? watch.lastError === undefined
+                            ? " · First check pending"
+                            : ""
+                          : ` · Checked ${formatDate(watch.lastSuccessAt)}`}
                       </small>
                       {watch.lastError !== undefined && <small className="watch-error">{watch.lastError}</small>}
                     </div>
@@ -1749,7 +1884,7 @@ export function App(): JSX.Element {
                       className="icon-button"
                       disabled={isLoading}
                       onClick={() => void handleDeleteCompanyWatch(watch.id)}
-                      title="Remove company"
+                      title={`Stop following ${watch.companyName}`}
                       type="button"
                     >
                       <Trash2 size={16} aria-hidden="true" />
@@ -1771,7 +1906,7 @@ export function App(): JSX.Element {
                   onClick={() => setActiveTab(tab)}
                   type="button"
                 >
-                  {formatDomain(tab)}
+                  {tabLabels[tab]}
                 </button>
               ))}
             </section>
@@ -1779,8 +1914,16 @@ export function App(): JSX.Element {
             <section className="filter-bar" aria-label="Job filters">
               <div className="filter-title">
                 <SlidersHorizontal size={16} aria-hidden="true" />
-                <span>{filteredDisplayItems.length} jobs</span>
+                <span>{totalMatches ?? filteredDisplayItems.length} jobs</span>
               </div>
+              <label>
+                Search
+                <input
+                  placeholder="Title or company"
+                  value={jobFilters.q}
+                  onChange={(event) => setJobFilters((current) => ({ ...current, q: event.target.value }))}
+                />
+              </label>
               <label>
                 Location
                 <input
@@ -1843,7 +1986,7 @@ export function App(): JSX.Element {
               </label>
               <button
                 className="secondary-button"
-                onClick={() => setJobFilters({ domain: "", location: "", seniority: "", workMode: "", companyType: "" })}
+                onClick={() => setJobFilters(emptyJobFilters)}
                 type="button"
               >
                 Clear
@@ -1856,18 +1999,50 @@ export function App(): JSX.Element {
 
         {workspaceView === "JOBS" ? (
           <section className="recommendation-list">
+            {activeTab === "FAVORITES" && favoriteCompanies.length > 0 && (
+              <ul className="favorite-summary" aria-label="Jobs at companies you follow">
+                {favoriteCompanies.map((company) => (
+                  <li key={company.companyName}>
+                    <strong>{company.companyName}</strong>
+                    <span>
+                      {company.matchingJobs} for you · {company.openJobs} open in total
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
             {isLoading && <div className="loading-row">Updating matches...</div>}
             {filteredDisplayItems.length === 0 && !isLoading && (
               <section className="empty-state compact-empty">
                 <Search size={28} aria-hidden="true" />
-                <h3>No jobs match these filters.</h3>
-                <p>Try clearing a filter or widening the profile locations.</p>
+                <h3>
+                  {activeTab === "FAVORITES" && favoriteCompanies.length === 0
+                    ? "You don’t follow any companies yet."
+                    : activeTab === "FAVORITES"
+                      ? "Nothing at your companies fits this profile right now."
+                      : "No jobs match right now."}
+                </h3>
+                <p>
+                  {activeTab === "FAVORITES" && favoriteCompanies.length === 0
+                    ? "Add your favourites and we’ll watch their careers pages for you."
+                    : "We only show jobs that fit your role, experience and location. You’ll be alerted when one appears. You can also clear a filter, or add roles or locations to the profile."}
+                </p>
+                {activeTab === "FAVORITES" && (
+                  <button className="primary-button" onClick={() => setWorkspaceView("COMPANIES")} type="button">
+                    Choose companies
+                  </button>
+                )}
               </section>
             )}
             {filteredDisplayItems.slice(0, visibleLimit).map((item) => {
               const recommendation = item.kind === "recommendation" ? item.recommendation : null;
               const job = item.kind === "recommendation" ? item.recommendation.job : item.stateRecord.job;
               const state = item.kind === "recommendation" ? item.recommendation.state : item.stateRecord.state;
+              const matchedProfiles = recommendation?.matchedProfiles ?? [];
+              const ownerId = item.kind === "state" ? (item.stateRecord.profileId ?? selectedProfileId) : selectedProfileId;
+              const profileIds =
+                matchedProfiles.length > 0 ? matchedProfiles.map((profile) => profile.id) : ownerId === null ? [] : [ownerId];
+              const posted = formatPostedDate(job);
 
               return (
               <article className="job-card" key={`${activeTab}-${job.id}`}>
@@ -1887,14 +2062,16 @@ export function App(): JSX.Element {
                 </div>
 
                 <div className="job-meta">
+                  {recommendation?.isFavoriteCompany === true && <span className="favorite-chip">★ Followed</span>}
+                  {posted !== undefined && <span>{posted}</span>}
                   {job.companyStage === "STARTUP" && <span>Startup</span>}
                   <span className={job.minimumExperienceMonths === undefined ? "" : "experience-required"}>
                     {formatExperienceRequirement(job)}
                   </span>
-                  <span>{formatDomain(job.seniority)}</span>
-                  <span>{formatDomain(job.workMode)}</span>
+                  {job.seniority !== "UNKNOWN" && <span>{formatDomain(job.seniority)}</span>}
+                  {job.workMode !== "UNKNOWN" && <span>{formatDomain(job.workMode)}</span>}
                   {(job.niches ?? []).filter((niche) => niche !== "REMOTE").map((niche) => (
-                    <span key={niche}>{formatDomain(niche)}</span>
+                    <span key={niche}>{nicheLabel.get(niche) ?? formatDomain(niche)}</span>
                   ))}
                   {recommendation !== null && <span>{formatDomain(recommendation.eligibility)}</span>}
                   {state !== undefined && <span>{formatDomain(state)}</span>}
@@ -1904,6 +2081,11 @@ export function App(): JSX.Element {
 
                 {recommendation !== null && (
                   <div className="reason-list">
+                    {matchedProfiles.map((profile) => (
+                      <span className="profile-chip" key={profile.id}>
+                        For {profile.name}
+                      </span>
+                    ))}
                     {recommendation.reasons.slice(0, 3).map((reason) => (
                       <span key={reason}>{formatRecommendationReason(reason)}</span>
                     ))}
@@ -1956,7 +2138,7 @@ export function App(): JSX.Element {
                       <button
                         className="secondary-button compact-button"
                         disabled={isLoading}
-                        onClick={() => void saveApplicationTracking(job.id)}
+                        onClick={() => void saveApplicationTracking(job.id, profileIds[0] ?? selectedProfileId ?? "")}
                         type="button"
                       >
                         Save tracking
@@ -1969,7 +2151,7 @@ export function App(): JSX.Element {
                   <button
                     className="secondary-button"
                     disabled={isLoading}
-                    onClick={() => void updateJobState(job.id, "SAVED")}
+                    onClick={() => void updateJobState(job.id, profileIds, "SAVED")}
                     type="button"
                   >
                     <Bookmark size={15} aria-hidden="true" />
@@ -1978,7 +2160,7 @@ export function App(): JSX.Element {
                   <button
                     className="secondary-button"
                     disabled={isLoading}
-                    onClick={() => void updateJobState(job.id, "APPLIED")}
+                    onClick={() => void updateJobState(job.id, profileIds, "APPLIED")}
                     type="button"
                   >
                     <CheckCircle2 size={15} aria-hidden="true" />
@@ -1987,7 +2169,7 @@ export function App(): JSX.Element {
                   <button
                     className="secondary-button"
                     disabled={isLoading}
-                    onClick={() => void updateJobState(job.id, "HIDDEN")}
+                    onClick={() => void updateJobState(job.id, profileIds, "HIDDEN")}
                     type="button"
                   >
                     <EyeOff size={15} aria-hidden="true" />
@@ -1997,7 +2179,7 @@ export function App(): JSX.Element {
                     <button
                       className="secondary-button"
                       disabled={isLoading}
-                      onClick={() => void resetJobState(job.id)}
+                      onClick={() => void resetJobState(job.id, profileIds)}
                       type="button"
                     >
                       <RotateCcw size={15} aria-hidden="true" />
@@ -2044,6 +2226,26 @@ function formatDomain(value: string): string {
     .split("_")
     .map((part) => part[0]?.toUpperCase() + part.slice(1))
     .join(" ");
+}
+
+function formatPostedDate(job: Job): string | undefined {
+  const value = job.publishedAt ?? job.discoveredAt;
+  if (value === undefined) return undefined;
+  const days = Math.floor((Date.now() - new Date(value).getTime()) / 86_400_000);
+  if (!Number.isFinite(days)) return undefined;
+  const age = days <= 0 ? "today" : days === 1 ? "yesterday" : days < 30 ? `${days} days ago` : "30+ days ago";
+  // Without a posting date, say when we found it rather than imply the job is new.
+  return `${job.publishedAt === undefined ? "Found" : "Posted"} ${age}`;
+}
+
+function findCatalogCompany(catalog: CatalogCompany[], name: string): CatalogCompany | undefined {
+  const wanted = name.trim().toLowerCase();
+  return catalog.find((company) => company.companyName.toLowerCase() === wanted);
+}
+
+/** Clearing across several profiles: a profile without a saved state is fine. */
+function ignoreMissingState(error: unknown): void {
+  if (!(error instanceof Error) || !/not found/i.test(error.message)) throw error;
 }
 
 function formatExperienceRequirement(job: Job): string {
@@ -2093,6 +2295,11 @@ function getDisplayJob(item: DisplayItem): Job {
   return item.kind === "recommendation" ? item.recommendation.job : item.stateRecord.job;
 }
 
+function matchesSearchWords(job: Job, query: string): boolean {
+  const text = ` ${job.title} ${job.companyName} ${job.locations.join(" ")}`.toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((word) => text.includes(word));
+}
+
 function matchesJobFilters(job: Job, filters: JobFilters): boolean {
   const locationFilter = filters.location.trim().toLowerCase();
   const matchesLocation =
@@ -2112,6 +2319,7 @@ function matchesJobFilters(job: Job, filters: JobFilters): boolean {
 
 function toProfileFormState(profile: CareerProfile): ProfileFormState {
   return {
+    name: profile.name,
     domain: profile.domain,
     experienceMonths: String(profile.experienceMonths),
     graduationYear: profile.graduationYear === undefined ? "" : String(profile.graduationYear),
@@ -2134,7 +2342,7 @@ function buildProfileInput(form: ProfileFormState, fallbackName: string): Create
     experienceMonths: parseRequiredNumber(form.experienceMonths, "Experience"),
     preferredRoles: splitCsv(form.preferredRoles),
     preferredLocations: splitCsv(form.preferredLocations),
-    preferredWorkModes: form.preferredWorkModes.length === 0 ? ["REMOTE", "HYBRID"] : form.preferredWorkModes,
+    preferredWorkModes: form.preferredWorkModes.length === 0 ? ["ONSITE", "HYBRID", "REMOTE"] : form.preferredWorkModes,
     preferredNiches: form.preferredNiches,
     citizenshipCountry: form.citizenshipCountry.trim() || "India",
     includeInternationalRoles: form.includeInternationalRoles,

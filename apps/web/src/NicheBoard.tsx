@@ -62,20 +62,23 @@ export function NicheBoard(): JSX.Element {
 
       <section style={{ maxWidth: 920, margin: "0 auto", padding: "24px 16px" }}>
         <h1>{niche === "" ? "All niche boards" : niches.find((item) => item.niche === niche)?.label ?? niche}</h1>
-        <div className="toggle-group" aria-label="Niches">
-          <label>
-            <input checked={niche === ""} onChange={() => setNiche("")} type="radio" name="niche" />
-            <span>All</span>
-          </label>
-          {niches.map((item) => (
-            <label key={item.niche}>
-              <input checked={niche === item.niche} onChange={() => setNiche(item.niche)} type="radio" name="niche" />
-              <span>
-                {item.label} ({item.count})
-              </span>
-            </label>
-          ))}
-        </div>
+        <label className="board-niche">
+          Niche
+          <select value={niche} onChange={(event) => setNiche(event.target.value)}>
+            <option value="">All niches</option>
+            {[...new Set(niches.map((item) => item.group))].map((group) => (
+              <optgroup key={group} label={group}>
+                {niches
+                  .filter((item) => item.group === group && (item.count > 0 || item.niche === niche))
+                  .map((item) => (
+                    <option key={item.niche} value={item.niche}>
+                      {item.label} ({item.count})
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -84,8 +87,8 @@ export function NicheBoard(): JSX.Element {
           style={{ display: "flex", gap: 8, margin: "16px 0" }}
         >
           <input
-            aria-label="Search title or company"
-            placeholder="Search title or company"
+            aria-label="Search role, company or city"
+            placeholder="Role, company or city, e.g. verification bengaluru"
             style={{ flex: 1 }}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -105,9 +108,10 @@ export function NicheBoard(): JSX.Element {
               </a>
             </h3>
             <p style={{ margin: "4px 0", color: "var(--muted)" }}>
-              {job.companyName} · {job.locations.join(", ") || "Location not stated"} · {job.workMode.toLowerCase()}
+              {job.companyName} · {job.locations.join(", ") || "Location not stated"}
+              {job.workMode === "UNKNOWN" ? "" : ` · ${job.workMode.toLowerCase()}`}
             </p>
-            <p style={{ margin: 0 }}>{(job.niches ?? []).join(" · ")}</p>
+            <p style={{ margin: 0 }}>{(job.niches ?? []).map((tag) => niches.find((item) => item.niche === tag)?.label ?? tag).join(" · ")}</p>
           </article>
         ))}
         <p style={{ color: "var(--muted)", fontSize: 12 }}>
