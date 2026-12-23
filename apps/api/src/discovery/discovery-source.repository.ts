@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { CompanyStage, ProfileDomain } from "@roleradar/domain";
 import { Prisma, type PrismaClient } from "@prisma/client";
 
-import type { DiscoveryProvider, DiscoverySource } from "./source-registry.js";
+import { retiredSourceIds, type DiscoveryProvider, type DiscoverySource } from "./source-registry.js";
 
 export interface DiscoveryRunMetrics {
   fetched: number;
@@ -72,6 +72,12 @@ export class PrismaDiscoverySourceRepository implements DiscoverySourceRepositor
   constructor(private readonly prisma: PrismaClient) {}
 
   async ensureSources(sources: DiscoverySource[]): Promise<void> {
+    // Free the retired rows' unique careersUrl first, so a correct source can reuse it.
+    await this.prisma.$executeRaw`
+      UPDATE "JobDiscoverySource"
+      SET "isActive" = false, "careersUrl" = "careersUrl" || '#retired-' || "id", "updatedAt" = NOW()
+      WHERE "id" IN (${Prisma.join(retiredSourceIds)}) AND "careersUrl" NOT LIKE '%#retired-%'
+    `;
     for (const source of sources) {
       await this.prisma.$executeRaw`
         INSERT INTO "JobDiscoverySource" (

@@ -395,7 +395,8 @@ function mergeJob(existing: CanonicalJob, incoming: CreateJobInput): CanonicalJo
     ...existing,
     ...incoming,
     id: existing.id,
-    description: incoming.description.length >= existing.description.length ? incoming.description : existing.description,
+    // Prefer the current text; keep the stored one only when the new copy is just a stub.
+    description: incoming.description.length * 2 >= existing.description.length ? incoming.description : existing.description,
     // Classification and experience come from the latest posting text so
     // improved rules replace stale values instead of accumulating them.
     domains: incoming.domains,
@@ -497,6 +498,10 @@ export function isLikelyRealJobSourceUrl(sourceUrl: string): boolean {
     if (hostname === "jobs.smartrecruiters.com") return pathname.split("/").filter(Boolean).length >= 2;
     if (/^(www\.)?adzuna\.[a-z.]+$/.test(hostname)) return /^\/(land\/ad|details)\/[^/]+/.test(pathname);
     if (hostname === "careers.amd.com") return /^\/careers-home\/jobs\/\d+/.test(pathname) || /^\/jobs\/\d+/.test(pathname);
+
+    // Companies that embed a Greenhouse board link to their own site and
+    // identify the posting only by its Greenhouse job id.
+    if (/^\d+$/.test(url.searchParams.get("gh_jid") ?? "")) return true;
 
     return /\/job(s)?\/[^/?#]+/.test(pathname);
   } catch {

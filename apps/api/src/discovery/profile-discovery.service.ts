@@ -216,6 +216,7 @@ export class ProfileDiscoveryService {
     };
     const jobs: DiscoveredJob[] = [];
     const seenJobIds = new Set<string>();
+    let firstPostingError: string | undefined;
 
     try {
       const rawJobs = await this.careerPageFetcher.fetchJobs(toCompanyWatch(source));
@@ -237,9 +238,16 @@ export class ProfileDiscoveryService {
           if (profile !== undefined && isProfileMatch(persisted.job, profile)) {
             jobs.push(persisted);
           }
-        } catch {
+        } catch (error) {
           result.failedPostings += 1;
+          firstPostingError ??= error instanceof Error ? error.message : String(error);
         }
+      }
+      if (result.fetched > 0 && result.stored === 0) {
+        throw new Error(`Fetched ${result.fetched} postings but stored none: ${firstPostingError ?? "unknown reason"}`);
+      }
+      if (result.failedPostings > 0) {
+        console.warn(`[discovery] source=${source.id} dropped ${result.failedPostings}/${result.fetched} postings: ${firstPostingError}`);
       }
     } catch (error) {
       result.failed = true;

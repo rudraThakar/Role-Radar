@@ -1,6 +1,7 @@
 import {
   classifyJobDomain,
   classifyJobNiches,
+  decodeHtmlEntities,
   employmentTypes,
   seniorityLevels,
   workModes,
@@ -13,7 +14,12 @@ import {
 import type { CreateJobInput } from "../jobs/job.dto.js";
 import type { RawJobPostingInput } from "./ingestion.dto.js";
 
-export function normalizeRawJobPosting(rawJob: RawJobPostingInput): CreateJobInput {
+export function normalizeRawJobPosting(posting: RawJobPostingInput): CreateJobInput {
+  const rawJob: RawJobPostingInput = {
+    ...posting,
+    title: decodeHtmlEntities(posting.title).trim(),
+    description: decodeHtmlEntities(posting.description)
+  };
   const sourceText = `${rawJob.title} ${rawJob.description}`;
   const searchableText = normalizeText(sourceText);
   const skills = rawJob.skills ?? inferSkills(searchableText);
@@ -123,7 +129,7 @@ const numberWords: Record<string, number> = {
 const numberToken = `\\d+(?:\\.\\d+)?|${Object.keys(numberWords).join("|")}`;
 // Matches "8 years", "8+ years", "8 plus yrs", "five (5) years", "3-5 years", "3 to 5+ years", "6 months".
 const durationPattern = new RegExp(
-  `(?<![\\w.])(${numberToken})\\)?\\s*(?:\\+|\\(\\+\\)|plus|or more|or above|or greater)?\\s*(?:(?:-|–|—|to)\\s*(${numberToken})\\s*\\+?\\s*)?(years?|yrs?|months?)\\b`,
+  `(?<![\\w.])(${numberToken})\\)?\\s*(?:\\+|\\(\\+\\)|plus|or more|or above|or greater)?\\s*(?:(?:-|–|—|to)\\s*(${numberToken})\\s*\\+?\\s*)?(?:(?:overall|total|full)\\s+)?(years?|yrs?|months?)\\b`,
   "g"
 );
 const experienceContext = /\b(experience|experienced|exp|expertise|background|track record|hands[ -]on|proven|working|worked|professional|industry|in|of|with|using|building|developing|designing|as a|as an)\b/;
@@ -132,21 +138,23 @@ const requirementLead = /\b(minimum|min|at least|atleast|over|more than|require[
 // Words right after the number that make it something other than required experience.
 // 4+ years merely "preferred" still means the posting targets experienced hires.
 const preferredSeniorThresholdMonths = 48;
-const nonRequirementAfter = /^\s*(?:of\s+)?(?:ago|old|contract|term|bond|probation|tenure|warranty|lifespan|validity|notice|retention|vesting|lock|service agreement|in business|innovation|growth|excellence|leadership|history|anniversary)\b/;
+const nonRequirementAfter = /^\s*(?:of\s+)?(?:ago|old|age|contract|term|bond|probation|tenure|warranty|lifespan|validity|notice|retention|vesting|lock|service agreement|in business|innovation|growth|excellence|leadership(?! (?:experience|and|or|role))|history|anniversary)\b/;
 const nonRequirementBefore = /\b(founded|anniversary|notice period|bond|probation|warranty|valid for)\b[^.;]{0,25}$/;
-const nonRequirementPrefix = /\b(within|in the (?:next|last|past)|over the (?:next|last|past)|last|past|next|first|every|after|than|under|less than)\s*$/;
-const optionalHeader = /\b(preferred qualifications?|preferred skills?|preferred experience|nice[- ]to[- ]haves?|good[- ]to[- ]haves?|bonus points?|bonus qualifications?|desirable|what(?:'s| is) a plus|pluses|extra credit)\b|\bpreferred\s*:/g;
-const requiredHeader = /\b(minimum qualifications?|basic qualifications?|required qualifications?|requirements?|what you(?:'ll| will) need|what we(?:'re| are) looking for|you have|you bring|who you are|must[- ]haves?|qualifications?|skills (?:and|&) experience|eligibility|about you|responsibilities|what you(?:'ll| will) do|the role|about the (?:role|job|position))\b/g;
-// Marks the sentence optional wherever it sits; "ideally"/"desirable" only qualify what comes after them.
-const optionalInlineAnywhere = /\b(is a plus|are a plus|would be a plus|a big plus|nice to have|good to have|preferred but|bonus points?)\b/;
-const optionalInlineBefore = /\b(ideally|desirable|preferably|preferred)\b/;
+const nonRequirementPrefix = /\b(within|in the (?:next|last|past)|over the (?:next|last|past)|last|past|next|first|every|after|under|less than|(?:for|boasting|building (?:up)?on) (?:over|more than|nearly|almost))\s*$/;
+const optionalHeader = /\b(preferred qualifications?|preferred skills?|preferred experience|nice[- ]to[- ]haves?|good[- ]to[- ]haves?|bonus points?|bonus qualifications?|desirable (?:skills?|qualifications?|experience)|desirable\s*:|what(?:'s| is) a plus|pluses|extra credit)\b|\bpreferred\s*:/g;
+const requiredHeader = /\b(minimum qualifications?|basic qualifications?|required qualifications?|requirements?|what you(?:'ll| will) need|what we(?:'re| are) looking for|what we need to see|you have|you bring|who you are|must[- ]haves?|qualifications?|skills (?:and|&) experience|eligibility|about you|responsibilities|what you(?:'ll| will) do|the role|about the (?:role|job|position))\b/g;
+// Wording that makes one requirement optional. Only phrases that directly attach
+// to the number count: "MS preferred 3+ years" still requires the three years.
+// When it is unclear, the figure is treated as required.
+const optionalInlineAfter = /\b(is a plus|are a plus|would be a plus|a big plus|nice to have|good to have|preferred but)\b/;
+const optionalInlineBefore = /\b(?:(?:ideally|preferably|desirable|nice to have|good to have|bonus points?)\b[^)]{0,60}|preferred(?:\s+(?:experience|qualifications?)\s*[:-]?|\s*[:-])\s*(?:at least |minimum )?)$/;
 
 function headerRanges(text: string, pattern: RegExp): Array<[number, number]> {
   return [...text.matchAll(pattern)].map((match) => [match.index ?? 0, (match.index ?? 0) + match[0].length]);
 }
 
 export function inferExperienceRange(sourceText: string): ExperienceRange {
-  const text = sourceText.toLowerCase().replace(/\s+/g, " ");
+  const text = sourceText.toLowerCase().replace(/\s*\n\s*/g, " • ").replace(/\s+/g, " ");
   const optionalRanges = headerRanges(text, optionalHeader);
   const optionalStarts = optionalRanges.map(([start]) => start);
   // "Preferred qualifications" also contains the word "qualifications"; do not count it as a required header.
@@ -158,8 +166,9 @@ export function inferExperienceRange(sourceText: string): ExperienceRange {
   // "preferred / nice to have" one, or when its own sentence says so. Compensation
   // words such as "bonus" elsewhere in the posting no longer hide real requirements.
   const isOptional = (index: number, sentence: string, sentenceStart: number): boolean => {
-    if (optionalInlineAnywhere.test(sentence)) return true;
-    if (optionalInlineBefore.test(text.slice(sentenceStart, index))) return true;
+    const beforeNumber = sentence.slice(0, index - sentenceStart);
+    if (optionalInlineAfter.test(sentence.slice(index - sentenceStart, index - sentenceStart + 110))) return true;
+    if (optionalInlineBefore.test(beforeNumber)) return true;
     const lastOptional = Math.max(-1, ...optionalStarts.filter((position) => position < index));
     const lastRequired = Math.max(-1, ...requiredStarts.filter((position) => position < index));
     return lastOptional > lastRequired;
@@ -175,7 +184,7 @@ export function inferExperienceRange(sourceText: string): ExperienceRange {
     const before = text.slice(Math.max(0, start - 80), start);
     const after = text.slice(end, end + 80);
 
-    if (nonRequirementPrefix.test(before.slice(-25)) || nonRequirementAfter.test(after) || nonRequirementBefore.test(before)) continue;
+    if (nonRequirementPrefix.test(before.slice(-40)) || nonRequirementAfter.test(after) || nonRequirementBefore.test(before)) continue;
 
     const sentenceStart = Math.max(text.lastIndexOf(".", start), text.lastIndexOf(";", start), text.lastIndexOf("•", start)) + 1;
     const sentenceEnd = (() => {

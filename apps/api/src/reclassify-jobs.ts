@@ -30,9 +30,15 @@ async function main(): Promise<void> {
         title: job.title,
         description: job.description,
         sourceUrl: job.sourceUrl,
-        locations: job.locations
+        locations: job.locations,
+        // Boards state these explicitly; re-inferring them from text would lose that.
+        ...(job.workMode === "UNKNOWN" ? {} : { workMode: job.workMode }),
+        ...(job.employmentType === "UNKNOWN" ? {} : { employmentType: job.employmentType })
       });
       const next = {
+        title: normalized.title,
+        normalizedTitle: normalized.normalizedTitle,
+        description: normalized.description,
         countries: jobCountries(job),
         niches: classifyJobNiches(normalized, job.sourceId === null ? [] : nicheHintsFor({ id: job.sourceId, careersUrl: "" })),
         domains: normalized.domains,
@@ -43,6 +49,9 @@ async function main(): Promise<void> {
       };
       // Builds run this on every deploy; writing only changed rows keeps it fast on a large table.
       const unchanged =
+        job.title === next.title &&
+        job.normalizedTitle === next.normalizedTitle &&
+        job.description === next.description &&
         sameList(job.countries, next.countries) &&
         sameList(job.niches, next.niches) &&
         sameList(job.domains, next.domains) &&

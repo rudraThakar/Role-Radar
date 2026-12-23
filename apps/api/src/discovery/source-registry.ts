@@ -17,6 +17,19 @@ export interface DiscoverySource {
   stage?: CompanyStage;
 }
 
+/**
+ * Sources that were dead or belonged to a different company. They are switched
+ * off in the database, where earlier versions already registered them.
+ */
+export const retiredSourceIds = [
+  "etched-greenhouse",
+  "dawn-aerospace-greenhouse",
+  // This board is Lattice the HR-software company, not Lattice Semiconductor.
+  "lattice-semiconductor-greenhouse",
+  "abnormal-security-greenhouse",
+  "cribl-greenhouse"
+];
+
 export const defaultDiscoverySources: DiscoverySource[] = [
   {
     id: "nvidia-workday",
@@ -295,6 +308,7 @@ const additionalSources: CompactSource[] = [
   ["broadcom-workday", "Broadcom", "https://broadcom.wd1.myworkdayjobs.com/External_Career", "WORKDAY", hardware],
   ["marvell-workday", "Marvell", "https://marvell.wd1.myworkdayjobs.com/MarvellCareers", "WORKDAY", hardware],
   ["nxp-workday", "NXP", "https://nxp.wd3.myworkdayjobs.com/careers", "WORKDAY", hardware],
+  ["lattice-semi-workday", "Lattice Semiconductor", "https://latticesemi.wd5.myworkdayjobs.com/latticesemiconductorscareers", "WORKDAY", hardware],
   ["kla-workday", "KLA", "https://kla.wd1.myworkdayjobs.com/Search", "WORKDAY", [...hardware, "MECHANICAL"]],
   ["adobe-workday", "Adobe", "https://adobe.wd5.myworkdayjobs.com/external_experienced", "WORKDAY", software],
   ["salesforce-workday", "Salesforce", "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site", "WORKDAY", [...software, "SALES"]],
@@ -375,7 +389,6 @@ const additionalSources: CompactSource[] = [
   ["waymo-greenhouse", "Waymo", "https://boards.greenhouse.io/waymo", "GREENHOUSE", [...software, ...hardware], "STARTUP"],
   ["nuro-greenhouse", "Nuro", "https://boards.greenhouse.io/nuro", "GREENHOUSE", [...software, ...hardware], "STARTUP"],
   ["archer-greenhouse", "Archer Aviation", "https://boards.greenhouse.io/archer", "GREENHOUSE", [...industrial, ...hardware], "STARTUP"],
-  ["etched-greenhouse", "Etched", "https://boards.greenhouse.io/etchedai", "GREENHOUSE", hardware, "STARTUP"],
   ["lightmatter-greenhouse", "Lightmatter", "https://boards.greenhouse.io/lightmatter", "GREENHOUSE", hardware, "STARTUP"],
   ["formlabs-greenhouse", "Formlabs", "https://boards.greenhouse.io/formlabs", "GREENHOUSE", [...industrial, ...hardware], "STARTUP"],
   ["markforged-greenhouse", "Markforged", "https://boards.greenhouse.io/markforged", "GREENHOUSE", [...industrial, ...hardware], "STARTUP"],

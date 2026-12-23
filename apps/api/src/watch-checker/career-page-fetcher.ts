@@ -1,3 +1,5 @@
+import { decodeHtmlEntities, jobCountries } from "@roleradar/domain";
+
 import type { CompanyWatch } from "../company-watches/company-watch.types.js";
 import type { RawJobPostingInput } from "../ingestion/ingestion.dto.js";
 import { createSafeExternalFetch } from "../shared/safe-external-fetch.js";
@@ -16,6 +18,7 @@ const largeJsonResponseBytes = 32 * 1024 * 1024;
 const workdayPageSize = 20;
 // Listings are cheap (titles only). Page deep, then fetch full descriptions
 // only for postings whose title looks relevant, which bounds memory.
+const primaryMarketCountry = "india";
 const maximumWorkdayPages = 60;
 const maximumWorkdayDetails = 600;
 const workdayDetailConcurrency = 5;
@@ -476,10 +479,17 @@ class GreenhouseAdapter implements CareerPlatformAdapter {
           applyUrl: job.absolute_url,
           locations: job.location?.name === undefined ? [] : [job.location.name]
         },
-        job.updated_at === undefined ? undefined : new Date(job.updated_at)
+        // updated_at changes on every edit; first_published is when the job actually opened.
+        parseDate(job.first_published ?? job.updated_at)
       );
     });
   }
+}
+
+function parseDate(value: string | null | undefined): Date | undefined {
+  if (value === null || value === undefined) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
 // Adzuna is a licensed job-search API (not a company board). A "source" is one
@@ -908,7 +918,15 @@ class WorkdayAdapter implements CareerPlatformAdapter {
       }
     }
 
-    const relevantPostings = postings.filter((posting) => isRelevantJobTitle(posting.title)).slice(0, maximumWorkdayDetails);
+    // Large employers exceed the detail cap. Keep postings in the primary market
+    // first so the cap never drops the jobs most users can apply to.
+    const relevant = postings.filter((posting) => isRelevantJobTitle(posting.title));
+    const isPrimaryMarket = (posting: WorkdayJobPosting): boolean =>
+      jobCountries({ locations: parseWorkdayLocations(posting.locationsText), workMode: "UNKNOWN" }).includes(primaryMarketCountry);
+    const relevantPostings = [
+      ...relevant.filter(isPrimaryMarket),
+      ...relevant.filter((posting) => !isPrimaryMarket(posting))
+    ].slice(0, maximumWorkdayDetails);
     const jobs = await mapWithConcurrency(relevantPostings, workdayDetailConcurrency, (posting) =>
       this.fetchDetailedJob(watch, posting)
     );
@@ -1045,14 +1063,7 @@ export function isRelevantJobTitle(title: string): boolean {
   return !irrelevantTitlePattern.test(title);
 }
 
-function decodeEntities(html: string): string {
-  return html
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&");
-}
+const decodeEntities = decodeHtmlEntities;
 
 function stripTags(html: string): string {
   return html
@@ -1063,7 +1074,15 @@ function stripTags(html: string): string {
 }
 
 function textFromHtml(html: string): string {
-  const text = stripTags(html).trim();
+  // Entities are decoded after tags are removed: an escaped "<" in the text is not markup.
+  // List items and paragraphs become lines so that one requirement's wording
+  // ("MS preferred") cannot be read as part of the next one ("2+ years").
+  const structured = html.replace(/<li\b[^>]*>/gi, "\n• ").replace(/<br\s*\/?>|<\/(?:p|div|li|ul|ol|h[1-6]|tr)>/gi, "\n");
+  const text = decodeEntities(structured.split("\n").map(stripTags).join("\n"))
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n[ \n]*/g, "\n")
+    .replace(/•\n/g, "• ")
+    .trim();
   return text.length === 0 ? "No description provided." : text;
 }
 
@@ -1087,9 +1106,16 @@ function deduplicateJobsBySourceUrl(jobs: RawJobPostingInput[]): RawJobPostingIn
   });
 }
 
-function parseWorkdayPostedAt(value: string | undefined): Date | undefined {
+export function parseWorkdayPostedAt(value: string | undefined): Date | undefined {
   if (value === undefined) return undefined;
   const normalized = value.replace(/^posted\s+/i, "").trim();
+  // Workday normally reports "Posted Today", "Posted Yesterday" or "Posted 30+ Days Ago".
+  const relativeDays = /^today$/i.test(normalized)
+    ? 0
+    : /^yesterday$/i.test(normalized)
+      ? 1
+      : Number(/^(\d+)\+?\s+days?\s+ago$/i.exec(normalized)?.[1] ?? Number.NaN);
+  if (Number.isFinite(relativeDays)) return new Date(Date.now() - relativeDays * 24 * 60 * 60 * 1000);
   const date = new Date(normalized);
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
@@ -1348,6 +1374,7 @@ interface GreenhouseJobsResponse {
     absolute_url: string;
     content?: string;
     updated_at?: string;
+    first_published?: string | null;
     location?: {
       name?: string;
     };
