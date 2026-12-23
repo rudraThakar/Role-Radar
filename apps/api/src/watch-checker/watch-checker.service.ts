@@ -1,11 +1,12 @@
-import { buildRecommendation, type CanonicalJob, type CareerProfile } from "@roleradar/domain";
+import type { CanonicalJob, CareerProfile } from "@roleradar/domain";
 
 import type { CompanyWatch } from "../company-watches/company-watch.types.js";
-import type { JobRepository } from "../jobs/job.repository.js";
+import type { CompanyCatalog } from "../companies/company-catalog.js";
+import { isLikelyRealJobSourceUrl, type JobRepository } from "../jobs/job.repository.js";
 import type { CompanyWatchRepository } from "../company-watches/company-watch.repository.js";
 import { normalizeRawJobPosting } from "../ingestion/job-normalizer.js";
 import type { ProfileRepository } from "../profiles/profile.repository.js";
-import { isStrictProfileMatch } from "../recommendations/recommendation.service.js";
+import { matchesProfile, profileForWatch } from "../recommendations/recommendation.service.js";
 import type { CareerPageFetcher } from "./career-page-fetcher.js";
 
 export interface WatchCheckSummary {
@@ -23,7 +24,8 @@ export class WatchCheckerService {
     private readonly companyWatchRepository: CompanyWatchRepository,
     private readonly jobRepository: JobRepository,
     private readonly careerPageFetcher: CareerPageFetcher,
-    private readonly profileRepository?: ProfileRepository
+    private readonly profileRepository?: ProfileRepository,
+    private readonly catalog?: Pick<CompanyCatalog, "resolve">
   ) {}
 
   async checkDueWatches(now = new Date()): Promise<WatchCheckSummary> {
@@ -75,15 +77,28 @@ export class WatchCheckerService {
 
     for (const watch of watches) {
       try {
+        const known = await this.catalog?.resolve(watch.companyName);
+        if (known !== undefined) {
+          // Shared discovery already scans this company for everyone; fetching it
+          // again per user would only slow the free host and trip rate limits.
+          if (known.status === "UNREACHABLE") {
+            throw new Error(`${known.companyName}'s careers site is not responding. We keep retrying.`);
+          }
+          await this.companyWatchRepository.markSucceeded(watch.userId, watch.profileId, watch.id, known.lastCheckedAt ?? now);
+          summary.checked += 1;
+          continue;
+        }
+
         const rawJobs = await this.careerPageFetcher.fetchJobs(watch);
+        const target = profile === undefined ? undefined : profileForWatch(profile, watch);
+        let readable = 0;
         for (const rawJob of rawJobs) {
           const normalizedJob = normalizeRawJobPosting(rawJob);
-          if (profile !== undefined) {
-            const candidate: CanonicalJob = { id: "candidate", ...normalizedJob, evidence: [] };
-            if (buildRecommendation(candidate, profile).eligibility === "INELIGIBLE" || !isStrictProfileMatch(candidate, profile)) {
-              summary.filtered = (summary.filtered ?? 0) + 1;
-              continue;
-            }
+          if (!isLikelyRealJobSourceUrl(normalizedJob.sourceUrl)) continue;
+          readable += 1;
+          if (target !== undefined && !matchesProfile({ id: "candidate", ...normalizedJob, evidence: [] }, target)) {
+            summary.filtered = (summary.filtered ?? 0) + 1;
+            continue;
           }
           const result = await this.jobRepository.upsertBySourceUrl(normalizedJob);
           summary.jobs.push(result.job);
@@ -92,6 +107,12 @@ export class WatchCheckerService {
           } else {
             summary.updated += 1;
           }
+        }
+        if (readable === 0) {
+          // Saying "checked" here would let the user believe the company is covered.
+          throw new Error(
+            "We couldn't read any jobs from this page, so this company is not being tracked. Try the page that lists its open jobs."
+          );
         }
 
         await this.companyWatchRepository.markSucceeded(watch.userId, watch.profileId, watch.id, now);
@@ -105,7 +126,7 @@ export class WatchCheckerService {
           now,
           error instanceof Error ? error.message : "Unknown connector failure"
         );
-        console.error(`Failed to check ${watch.companyName}:`, error);
+        console.error(`Failed to check ${watch.companyName}:`, error instanceof Error ? error.message : error);
       }
     }
 
@@ -120,10 +141,7 @@ export class WatchCheckerService {
 }
 
 function isDue(watch: CompanyWatch, now: Date): boolean {
-  if (watch.lastCheckedAt === undefined) {
-    return true;
-  }
-
-  const nextCheckAt = new Date(watch.lastCheckedAt.getTime() + watch.checkCadenceDays * 24 * 60 * 60 * 1000);
-  return nextCheckAt <= now;
+  // A failed attempt counts as an attempt, or a broken page would be fetched on every tick.
+  const lastAttempt = Math.max(watch.lastCheckedAt?.getTime() ?? 0, watch.lastFailureAt?.getTime() ?? 0);
+  return lastAttempt === 0 || lastAttempt + watch.checkCadenceDays * 24 * 60 * 60 * 1000 <= now.getTime();
 }

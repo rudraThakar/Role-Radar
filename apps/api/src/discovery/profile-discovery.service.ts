@@ -69,6 +69,7 @@ const snapshotUnreliableProviders = new Set(["WORKDAY", "HTML", "ADZUNA"]);
 
 // Quota-limited or heavy providers are re-scanned less often than plain ATS
 // JSON boards when discovery runs in small, frequent slices.
+const userScanBudgetMs = 4 * 60 * 1000;
 const slowProviderRescanMs = 8 * 60 * 60 * 1000;
 const defaultRescanMs = 2 * 60 * 60 * 1000;
 
@@ -84,6 +85,8 @@ export function rescanIntervalMs(provider: string, defaultMs = defaultRescanMs):
 }
 
 export class ProfileDiscoveryService {
+  private dueScan: Promise<GlobalDiscoverySummary> | undefined;
+
   constructor(
     private readonly profileRepository: ProfileRepository,
     private readonly jobRepository: JobRepository,
@@ -96,8 +99,13 @@ export class ProfileDiscoveryService {
     const profile = await this.profileRepository.findById(userId, profileId);
     if (profile === null) throw new HttpError(404, "Profile not found");
 
-    const globalSummary = await this.discoverAllSources(profile);
-    const matchingJobs = globalSummary.jobs;
+    // Users share one scan of overdue sources. A full scan per click would
+    // overload the free host and repeat work the scheduler already does.
+    const startedAt = new Date();
+    const globalSummary = await this.discoverDueSources({ budgetMs: userScanBudgetMs });
+    const matchingJobs = (await this.jobRepository.findDiscoveredSince(startedAt))
+      .filter((job) => isProfileMatch(job, profile))
+      .map((job): DiscoveredJob => ({ job, created: true }));
     const matchingIds = new Set(matchingJobs.map(({ job }) => job.id));
 
     return {
@@ -112,7 +120,7 @@ export class ProfileDiscoveryService {
       globallyUpdated: globalSummary.updated,
       jobs: matchingJobs.map(({ job }) => job),
       sources: globalSummary.sources.map((source) => {
-        const sourceJobs = globalSummary.jobs.filter(
+        const sourceJobs = matchingJobs.filter(
           ({ job }) => matchingIds.has(job.id) && normalizeText(job.companyName) === normalizeText(source.companyName)
         );
         return {
@@ -159,6 +167,13 @@ export class ProfileDiscoveryService {
    * catalog fresh without one long scan that a sleeping free-tier host can't finish.
    */
   async discoverDueSources(options: DueDiscoveryOptions): Promise<GlobalDiscoverySummary> {
+    this.dueScan ??= this.scanDueSources(options).finally(() => {
+      this.dueScan = undefined;
+    });
+    return this.dueScan;
+  }
+
+  private async scanDueSources(options: DueDiscoveryOptions): Promise<GlobalDiscoverySummary> {
     const now = options.now ?? new Date();
     const deadline = Date.now() + options.budgetMs;
     await this.sourceRepository.ensureSources(this.bootstrapSources);

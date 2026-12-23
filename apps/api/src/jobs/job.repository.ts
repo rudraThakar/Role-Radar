@@ -1,4 +1,4 @@
-import { buildJobFingerprint, canonicalizeJobUrl, homeCountryKeys, jobCountries, normalizeText, placeAliases, specializationsForRole, splitTagSelection, type CanonicalJob, type CareerProfile, type ProfileDomain, type WorkMode } from "@roleradar/domain";
+import { buildJobFingerprint, canonicalizeJobUrl, companyKey, homeCountryKeys, jobCountries, normalizeText, placeAliases, specializationsForRole, splitTagSelection, type CanonicalJob, type CareerProfile, type ProfileDomain, type WorkMode } from "@roleradar/domain";
 import { Prisma, type ProfileDomain as PrismaProfileDomain, type PrismaClient } from "@prisma/client";
 
 import type { CreateJobInput } from "./job.dto.js";
@@ -12,6 +12,8 @@ export interface JobRepository {
   findDiscoveredSince(since: Date): Promise<CanonicalJob[]>;
   searchPublic(query: PublicJobQuery): Promise<{ jobs: CanonicalJob[]; total: number }>;
   countByNiche(): Promise<Map<string, number>>;
+  /** Open jobs per company, keyed by `companyKey`. */
+  countOpenByCompany(): Promise<Map<string, number>>;
   findById(jobId: string): Promise<CanonicalJob | null>;
   create(input: CreateJobInput): Promise<CanonicalJob>;
   upsertBySourceUrl(input: CreateJobInput): Promise<{ job: CanonicalJob; created: boolean }>;
@@ -61,8 +63,9 @@ export class InMemoryJobRepository implements JobRepository {
     return (await this.findAll()).filter((job) => job.domains.includes(domain));
   }
 
-  async findCandidatesForProfile(profile: CareerProfile): Promise<CanonicalJob[]> {
-    return profile.domain === "GENERAL" ? this.findAll() : this.findByDomain(profile.domain);
+  async findCandidatesForProfile(_profile: CareerProfile): Promise<CanonicalJob[]> {
+    // The domain layer makes the final decision, so no prefilter is needed here.
+    return this.findAll();
   }
 
   async findDiscoveredSince(since: Date): Promise<CanonicalJob[]> {
@@ -77,6 +80,10 @@ export class InMemoryJobRepository implements JobRepository {
       .filter((job) => query.text === undefined || matchesSearchText(job, query.text))
       .sort((left, right) => right.discoveredAt.getTime() - left.discoveredAt.getTime());
     return { jobs: matches.slice(query.offset, query.offset + query.limit), total: matches.length };
+  }
+
+  async countOpenByCompany(): Promise<Map<string, number>> {
+    return sumByCompany((await this.findAll()).map((job) => ({ companyName: job.companyName, count: 1 })));
   }
 
   async countByNiche(): Promise<Map<string, number>> {
@@ -250,6 +257,15 @@ export class PrismaJobRepository implements JobRepository {
     return rows.map((row) => row.id);
   }
 
+  async countOpenByCompany(): Promise<Map<string, number>> {
+    const rows = await this.prisma.job.groupBy({
+      by: ["companyName"],
+      where: { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+      _count: { _all: true }
+    });
+    return sumByCompany(rows.map((row) => ({ companyName: row.companyName, count: row._count._all })));
+  }
+
   async countByNiche(): Promise<Map<string, number>> {
     const rows = await this.prisma.$queryRaw<Array<{ niche: string; count: bigint }>>`
       SELECT n AS niche, COUNT(*)::bigint AS count
@@ -407,6 +423,12 @@ export function buildCandidateWhere(profile: CareerProfile): Prisma.JobWhereInpu
   }
 
   return { AND: and };
+}
+
+function sumByCompany(rows: Array<{ companyName: string; count: number }>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(companyKey(row.companyName), (counts.get(companyKey(row.companyName)) ?? 0) + row.count);
+  return counts;
 }
 
 // Bounded so the follow-up "id IN (...)" stays well under Postgres' parameter limit.

@@ -267,23 +267,23 @@ describe("catalog match alerts", () => {
       return { service, notificationRepository, calls };
     }
 
-    it("alerts matching profiles about jobs found in the slice, without re-checking watches", async () => {
+    it("alerts matching profiles about jobs found in the slice and checks followed companies", async () => {
       const { service, notificationRepository, calls } = await setup(1);
       const summary = await service.runFreshnessTick(120_000);
 
       assert.equal(calls.budget, 120_000);
-      assert.equal(calls.watches, 0);
+      assert.equal(calls.watches, 1);
       assert.equal(summary.sourcesScanned, 3);
       assert.equal(summary.notificationsCreated, 1);
       assert.equal((await notificationRepository.listForUser("user_1"))[0]?.jobCount, 1);
     });
 
-    it("does no profile work when the slice found nothing new", async () => {
+    it("sends nothing when neither the slice nor the watches found a new job", async () => {
       const { service, calls } = await setup(0);
       const summary = await service.runFreshnessTick(120_000);
 
       assert.equal(calls.findSince, 0);
-      assert.equal(summary.profilesChecked, 0);
+      assert.equal(summary.profilesChecked, 1);
       assert.equal(summary.notificationsCreated, 0);
     });
   });

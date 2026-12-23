@@ -3,7 +3,8 @@ import type { CareerProfile } from "./profile.js";
 import type { RecommendationExplanation } from "./recommendation.js";
 import { countLocationMatches, evaluateEligibility } from "./eligibility.js";
 import { roleTitleMatchScore } from "./role-matching.js";
-import { countMatches, normalizeText } from "./text.js";
+import { companyKey } from "./deduplication.js";
+import { countMatches } from "./text.js";
 
 export const defaultScoreVersion = "deterministic-v1";
 
@@ -136,7 +137,7 @@ function targetCompanyScore(job: CanonicalJob, profile: CareerProfile): number {
     return 0.5;
   }
 
-  return profile.targetCompanies.map(normalizeText).includes(normalizeText(job.companyName)) ? 1 : 0;
+  return profile.targetCompanies.map(companyKey).includes(companyKey(job.companyName)) ? 1 : 0;
 }
 
 function salaryPreferenceScore(job: CanonicalJob, profile: CareerProfile): number {

@@ -1,6 +1,7 @@
 import {
   buildRecommendation,
   classifyJobDomain,
+  companyKey,
   normalizeText,
   roleTitleMatches,
   sharesSpecialization,
@@ -9,7 +10,9 @@ import {
   type RecommendationExplanation
 } from "@roleradar/domain";
 
-import type { JobRepository } from "../jobs/job.repository.js";
+import type { CompanyWatchRepository } from "../company-watches/company-watch.repository.js";
+import type { CompanyWatch } from "../company-watches/company-watch.types.js";
+import { matchesSearchText, type JobRepository } from "../jobs/job.repository.js";
 import type { JobStateRepository } from "../job-states/job-state.repository.js";
 import type { JobStateValue } from "../job-states/job-state.types.js";
 import type { ProfileRepository } from "../profiles/profile.repository.js";
@@ -18,6 +21,16 @@ import { HttpError } from "../shared/http-error.js";
 export interface JobRecommendation extends RecommendationExplanation {
   job: CanonicalJob;
   state?: JobStateValue;
+  /** The employer is one the user follows on this profile. */
+  isFavoriteCompany?: boolean;
+  /** Combined feed only: every profile this job matches. */
+  matchedProfiles?: Array<{ id: string; name: string }>;
+}
+
+export interface FavoriteCompanySummary {
+  companyName: string;
+  openJobs: number;
+  matchingJobs: number;
 }
 
 export interface FeedFilters {
@@ -26,6 +39,8 @@ export interface FeedFilters {
   seniority?: string | undefined;
   workMode?: string | undefined;
   companyType?: string | undefined;
+  /** Words to find in the title, company or location. */
+  q?: string | undefined;
 }
 
 export function matchesFeedFilters(job: CanonicalJob, filters: FeedFilters): boolean {
@@ -37,6 +52,7 @@ export function matchesFeedFilters(job: CanonicalJob, filters: FeedFilters): boo
 
   return (
     matchesLocation &&
+    (filters.q === undefined || filters.q.trim() === "" || matchesSearchText(job, filters.q)) &&
     (filters.domain === undefined || filters.domain === "" || (job.domains as string[]).includes(filters.domain)) &&
     (filters.seniority === undefined || filters.seniority === "" || job.seniority === filters.seniority) &&
     (filters.workMode === undefined || filters.workMode === "" || job.workMode === filters.workMode) &&
@@ -49,6 +65,8 @@ export function matchesFeedFilters(job: CanonicalJob, filters: FeedFilters): boo
 export interface RecommendationPage {
   data: JobRecommendation[];
   page: { total: number; offset: number; limit: number; nextOffset: number | null };
+  /** Favourite-companies feed only: what each followed company has open. */
+  companies?: FavoriteCompanySummary[];
 }
 
 export const defaultPageSize = 40;
@@ -72,39 +90,103 @@ export class RecommendationService {
   constructor(
     private readonly profileRepository: ProfileRepository,
     private readonly jobRepository: JobRepository,
-    private readonly jobStateRepository: JobStateRepository
+    private readonly jobStateRepository: JobStateRepository,
+    private readonly companyWatchRepository?: Pick<CompanyWatchRepository, "findForProfile">
   ) {}
 
-  async listRecommendations(
-    userId: string,
-    profileId: string,
-    options: { offset?: number; limit?: number; filters?: FeedFilters } = {}
-  ): Promise<RecommendationPage> {
+  async listRecommendations(userId: string, profileId: string, options: FeedOptions = {}): Promise<RecommendationPage> {
     const profile = await this.profileRepository.findById(userId, profileId);
     if (profile === null) {
       throw new HttpError(404, "Profile not found");
     }
 
-    const limit = Math.min(Math.max(options.limit ?? defaultPageSize, 1), maxPageSize);
-    const offset = Math.max(options.offset ?? 0, 0);
+    const { visible, companies } = await this.visibleFor(userId, profile, options);
+    return { ...paginate(visible, options), ...(companies === undefined ? {} : { companies }) };
+  }
 
-    const [ranked, states] = await Promise.all([
-      this.rankedFor(profile),
-      this.jobStateRepository.findForProfile(userId, profileId)
+  /** One feed across all of a user's profiles; a job matching several appears once. */
+  async listCombined(userId: string, options: FeedOptions = {}): Promise<RecommendationPage> {
+    const merged = new Map<string, JobRecommendation>();
+    const companies = new Map<string, FavoriteCompanySummary>();
+    for (const profile of await this.profileRepository.findAll(userId)) {
+      const feed = await this.visibleFor(userId, profile, options);
+      for (const recommendation of feed.visible) {
+        const existing = merged.get(recommendation.job.id);
+        const matchedProfiles = [...(existing?.matchedProfiles ?? []), { id: profile.id, name: profile.name }];
+        const better = existing === undefined || recommendation.score > existing.score ? recommendation : existing;
+        const isFavoriteCompany = existing?.isFavoriteCompany === true || recommendation.isFavoriteCompany === true;
+        merged.set(recommendation.job.id, { ...better, matchedProfiles, ...(isFavoriteCompany ? { isFavoriteCompany } : {}) });
+      }
+      for (const company of feed.companies ?? []) {
+        const key = companyKey(company.companyName);
+        const previous = companies.get(key);
+        companies.set(key, { ...company, matchingJobs: Math.max(company.matchingJobs, previous?.matchingJobs ?? 0) });
+      }
+    }
+    const visible = [...merged.values()].sort((left, right) => right.score - left.score);
+    return { ...paginate(visible, options), ...(options.favoritesOnly === true ? { companies: [...companies.values()] } : {}) };
+  }
+
+  private async visibleFor(
+    userId: string,
+    profile: CareerProfile,
+    options: FeedOptions
+  ): Promise<{ visible: JobRecommendation[]; companies?: FavoriteCompanySummary[] }> {
+    const [watches, states] = await Promise.all([
+      this.companyWatchRepository?.findForProfile(userId, profile.id) ?? [],
+      this.jobStateRepository.findForProfile(userId, profile.id)
     ]);
-    const stateByJobId = new Map(states.map((jobState) => [jobState.jobId, jobState.state]));
+    const followed = watches.filter((watch) => watch.isActive);
+    const favoriteKeys = new Set(followed.map((watch) => companyKey(watch.companyName)));
+    const withFavorites: CareerProfile = {
+      ...profile,
+      targetCompanies: [...new Set([...profile.targetCompanies, ...followed.map((watch) => watch.companyName)])].sort()
+    };
+    const ranked =
+      options.favoritesOnly === true ? await this.rankedAtFavorites(withFavorites, followed) : await this.rankedFor(withFavorites);
 
+    const stateByJobId = new Map(states.map((jobState) => [jobState.jobId, jobState.state]));
     const visible: JobRecommendation[] = [];
     for (const recommendation of ranked) {
       const state = stateByJobId.get(recommendation.job.id);
       if (state === "HIDDEN") continue;
       if (options.filters !== undefined && !matchesFeedFilters(recommendation.job, options.filters)) continue;
-      visible.push(state === undefined ? recommendation : { ...recommendation, state });
+      visible.push({
+        ...recommendation,
+        ...(state === undefined ? {} : { state }),
+        ...(favoriteKeys.has(companyKey(recommendation.job.companyName)) ? { isFavoriteCompany: true } : {})
+      });
     }
+    if (options.favoritesOnly !== true) return { visible };
 
-    const data = visible.slice(offset, offset + limit);
-    const nextOffset = offset + data.length < visible.length ? offset + data.length : null;
-    return { data, page: { total: visible.length, offset, limit, nextOffset } };
+    const open = await this.jobRepository.countOpenByCompany();
+    const matching = new Map<string, number>();
+    for (const { job } of visible) matching.set(companyKey(job.companyName), (matching.get(companyKey(job.companyName)) ?? 0) + 1);
+    const companies = followed.map((watch) => ({
+      companyName: watch.companyName,
+      openJobs: open.get(companyKey(watch.companyName)) ?? 0,
+      matchingJobs: matching.get(companyKey(watch.companyName)) ?? 0
+    }));
+    return { visible, companies };
+  }
+
+  private async rankedAtFavorites(profile: CareerProfile, watches: CompanyWatch[]): Promise<JobRecommendation[]> {
+    // Companies sharing the same roles share one ranking pass.
+    const groups = new Map<string, { target: CareerProfile; companies: Set<string> }>();
+    for (const watch of watches) {
+      const target = profileForWatch(profile, watch);
+      const key = JSON.stringify(target.preferredRoles);
+      const group = groups.get(key) ?? { target, companies: new Set<string>() };
+      group.companies.add(companyKey(watch.companyName));
+      groups.set(key, group);
+    }
+    const found = new Map<string, JobRecommendation>();
+    for (const { target, companies } of groups.values()) {
+      for (const recommendation of await this.rankedFor(target)) {
+        if (companies.has(companyKey(recommendation.job.companyName))) found.set(recommendation.job.id, recommendation);
+      }
+    }
+    return [...found.values()].sort((left, right) => right.score - left.score);
   }
 
   private rankedFor(profile: CareerProfile): Promise<JobRecommendation[]> {
@@ -147,6 +229,27 @@ export class RecommendationService {
 
     return diversifyByCompany(ranked);
   }
+}
+
+export interface FeedOptions {
+  offset?: number;
+  limit?: number;
+  filters?: FeedFilters;
+  /** Only jobs at companies the user follows, using each company's chosen roles. */
+  favoritesOnly?: boolean;
+}
+
+function paginate(visible: JobRecommendation[], options: FeedOptions): RecommendationPage {
+  const limit = Math.min(Math.max(options.limit ?? defaultPageSize, 1), maxPageSize);
+  const offset = Math.max(options.offset ?? 0, 0);
+  const data = visible.slice(offset, offset + limit);
+  const nextOffset = offset + data.length < visible.length ? offset + data.length : null;
+  return { data, page: { total: visible.length, offset, limit, nextOffset } };
+}
+
+/** The profile as it applies to one followed company: same limits, that company's roles. */
+export function profileForWatch(profile: CareerProfile, watch: Pick<CompanyWatch, "roles">): CareerProfile {
+  return watch.roles === undefined || watch.roles.length === 0 ? profile : { ...profile, preferredRoles: watch.roles };
 }
 
 /** True when the job passes every hard rule for the profile (same gate as the feed). */

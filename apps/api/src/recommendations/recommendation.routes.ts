@@ -17,3 +17,9 @@ export function createRecommendationRouter(
   return router;
 }
 
+export function createCombinedFeedRouter(recommendationService: RecommendationService, authenticate: RequestHandler): Router {
+  const router = Router();
+  const controller = new RecommendationController(recommendationService);
+  router.get("/", authenticate, asyncHandler(controller.listCombined.bind(controller)));
+  return router;
+}

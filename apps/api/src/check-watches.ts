@@ -1,4 +1,7 @@
 import { PrismaCompanyWatchRepository } from "./company-watches/company-watch.repository.js";
+import { CompanyCatalog } from "./companies/company-catalog.js";
+import { PrismaDiscoverySourceRepository } from "./discovery/discovery-source.repository.js";
+import { PrismaProfileRepository } from "./profiles/profile.repository.js";
 import { PrismaJobRepository } from "./jobs/job.repository.js";
 import { prisma } from "./shared/prisma.js";
 import { PlatformCareerPageFetcher } from "./watch-checker/career-page-fetcher.js";
@@ -8,7 +11,9 @@ async function main(): Promise<void> {
   const service = new WatchCheckerService(
     new PrismaCompanyWatchRepository(prisma),
     new PrismaJobRepository(prisma),
-    new PlatformCareerPageFetcher()
+    new PlatformCareerPageFetcher(),
+    new PrismaProfileRepository(prisma),
+    new CompanyCatalog(new PrismaDiscoverySourceRepository(prisma))
   );
   const summary = await service.checkDueWatches();
 

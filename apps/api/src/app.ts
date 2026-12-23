@@ -36,7 +36,8 @@ import { JobService } from "./jobs/job.service.js";
 import { createProfileRouter } from "./profiles/profile.routes.js";
 import { PrismaProfileRepository, type ProfileRepository } from "./profiles/profile.repository.js";
 import { ProfileService } from "./profiles/profile.service.js";
-import { createRecommendationRouter } from "./recommendations/recommendation.routes.js";
+import { CompanyCatalog } from "./companies/company-catalog.js";
+import { createCombinedFeedRouter, createRecommendationRouter } from "./recommendations/recommendation.routes.js";
 import { RecommendationService } from "./recommendations/recommendation.service.js";
 import { createSourceScanQueue } from "./queue/source-scan.queue.js";
 import { PrismaResumeRepository, type ResumeRepository } from "./resumes/resume.repository.js";
@@ -103,13 +104,15 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     dependencies.cronSecret ?? process.env.CRON_SECRET
   );
   const jobStateService = new JobStateService(profileRepository, jobRepository, jobStateRepository);
+  const companyCatalog = new CompanyCatalog(discoverySourceRepository);
   const watchCheckerService = new WatchCheckerService(
     companyWatchRepository,
     jobRepository,
     careerPageFetcher,
-    profileRepository
+    profileRepository,
+    companyCatalog
   );
-  const companyWatchService = new CompanyWatchService(profileRepository, companyWatchRepository, watchCheckerService);
+  const companyWatchService = new CompanyWatchService(profileRepository, companyWatchRepository, watchCheckerService, companyCatalog);
   const profileDiscoveryService = new ProfileDiscoveryService(
     profileRepository,
     jobRepository,
@@ -120,7 +123,7 @@ export function createApp(dependencies: AppDependencies = {}): Express {
   const jobService = new JobService(jobRepository);
   const publicBoardService = new PublicBoardService(jobRepository);
   const profileService = new ProfileService(profileRepository);
-  const recommendationService = new RecommendationService(profileRepository, jobRepository, jobStateRepository);
+  const recommendationService = new RecommendationService(profileRepository, jobRepository, jobStateRepository, companyWatchRepository);
   const resumeService = new ResumeService(profileRepository, resumeRepository);
   const notificationService = new NotificationService(notificationRepository);
   const scheduledDiscoveryService = new ScheduledDiscoveryService(
@@ -128,7 +131,8 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     watchCheckerService,
     profileDiscoveryService,
     notificationRepository,
-    jobRepository
+    jobRepository,
+    companyWatchRepository
   );
 
   app.disable("x-powered-by");
@@ -167,8 +171,9 @@ export function createApp(dependencies: AppDependencies = {}): Express {
     createAuthRouter(authService, authenticate)
   );
   app.use("/api/v1/notifications", createNotificationRouter(notificationService, authenticate));
-  app.use("/api/v1/public", createPublicBoardRouter(publicBoardService));
+  app.use("/api/v1/public", createPublicBoardRouter(publicBoardService, companyCatalog));
   app.use("/api/v1/jobs", createJobRouter(jobService, authenticate, authorizeCatalogWrite));
+  app.use("/api/v1/feed", createCombinedFeedRouter(recommendationService, authenticate));
   app.use(
     "/api/v1/profiles/:profileId/recommendations",
     createRecommendationRouter(recommendationService, authenticate)

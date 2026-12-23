@@ -3,26 +3,37 @@ import { HttpError } from "../shared/http-error.js";
 export interface CreateCompanyWatchInput {
   companyName: string;
   careersUrl: string;
+  roles?: string[];
   websiteUrl?: string;
   checkCadenceDays: number;
 }
 
-export interface BulkCreateCompanyWatchesInput {
-  watches: CreateCompanyWatchInput[];
+/** What a user submits: the careers link is optional for companies already in the catalog. */
+export interface CompanyWatchRequest extends Omit<CreateCompanyWatchInput, "careersUrl"> {
+  careersUrl?: string;
+  applyToAllProfiles?: boolean;
 }
 
-export function parseCreateCompanyWatchInput(body: unknown): CreateCompanyWatchInput {
+export interface BulkCreateCompanyWatchesInput {
+  watches: CompanyWatchRequest[];
+}
+
+export function parseCreateCompanyWatchInput(body: unknown): CompanyWatchRequest {
   if (!isRecord(body)) {
     throw new HttpError(400, "Request body must be an object");
   }
 
-  const input: CreateCompanyWatchInput = {
+  const input: CompanyWatchRequest = {
     companyName: requiredString(body.companyName, "companyName"),
-    careersUrl: requiredUrl(body.careersUrl, "careersUrl"),
     checkCadenceDays:
       body.checkCadenceDays === undefined ? 1 : requiredIntegerInRange(body.checkCadenceDays, "checkCadenceDays", 1, 30)
   };
 
+  if (typeof body.careersUrl === "string" ? body.careersUrl.trim().length > 0 : body.careersUrl !== undefined) {
+    input.careersUrl = requiredUrl(withScheme(body.careersUrl), "careersUrl");
+  }
+  if (body.roles !== undefined) input.roles = roleList(body.roles);
+  if (body.applyToAllProfiles === true) input.applyToAllProfiles = true;
   if (body.websiteUrl !== undefined) {
     input.websiteUrl = requiredUrl(body.websiteUrl, "websiteUrl");
   }
@@ -50,6 +61,18 @@ export function parseBulkCreateCompanyWatchesInput(body: unknown): BulkCreateCom
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** People paste "careers.example.com"; browsers accept that, so we do too. */
+function withScheme(value: unknown): unknown {
+  return typeof value === "string" && /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/|\?|$)/i.test(value.trim()) ? `https://${value.trim()}` : value;
+}
+
+function roleList(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 20 || !value.every((role) => typeof role === "string" && role.length <= 100)) {
+    throw new HttpError(400, "roles must be a list of up to 20 role names");
+  }
+  return [...new Set((value as string[]).map((role) => role.trim()).filter((role) => role.length > 0))];
 }
 
 function requiredString(value: unknown, fieldName: string): string {

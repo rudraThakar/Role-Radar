@@ -1,10 +1,11 @@
-import type { CanonicalJob } from "@roleradar/domain";
+import { companyKey } from "@roleradar/domain";
 
+import type { CompanyWatchRepository } from "../company-watches/company-watch.repository.js";
 import type { NotificationRepository } from "../notifications/notification.repository.js";
 import type { ProfileRepository } from "../profiles/profile.repository.js";
 import type { ProfileDiscoveryService } from "../discovery/profile-discovery.service.js";
 import type { JobRepository } from "../jobs/job.repository.js";
-import { matchesProfile } from "../recommendations/recommendation.service.js";
+import { matchesProfile, profileForWatch } from "../recommendations/recommendation.service.js";
 import type { WatchCheckerService } from "../watch-checker/watch-checker.service.js";
 
 const staleJobWindowMs = 30 * 24 * 60 * 60 * 1000;
@@ -28,7 +29,8 @@ export class ScheduledDiscoveryService {
     private readonly watchCheckerService: WatchCheckerService,
     private readonly profileDiscoveryService: ProfileDiscoveryService,
     private readonly notificationRepository: NotificationRepository,
-    private readonly jobRepository: JobRepository
+    private readonly jobRepository: JobRepository,
+    private readonly companyWatchRepository?: Pick<CompanyWatchRepository, "findForProfile">
   ) {}
 
   async run(now = new Date()): Promise<ScheduledDiscoverySummary> {
@@ -43,12 +45,11 @@ export class ScheduledDiscoveryService {
 
     const runStartedAt = new Date(now.getTime());
     const globalDiscovery = await this.profileDiscoveryService.discoverAllSources();
-    const newJobs = await this.jobRepository.findDiscoveredSince(runStartedAt);
     summary.created = globalDiscovery.created;
     summary.updated = globalDiscovery.updated;
     summary.failed = globalDiscovery.failed;
 
-    await this.checkProfiles(summary, newJobs, now);
+    await this.checkProfiles(summary, runStartedAt, now);
 
     summary.expired = await this.jobRepository.expireStale(new Date(now.getTime() - staleJobWindowMs), now);
 
@@ -78,42 +79,53 @@ export class ScheduledDiscoveryService {
     summary.updated = discovery.updated;
     summary.failed = discovery.failed;
 
-    if (discovery.created > 0) {
-      const newJobs = await this.jobRepository.findDiscoveredSince(tickStartedAt);
-      await this.checkProfiles(summary, newJobs, now, false);
-    }
+    await this.checkProfiles(summary, tickStartedAt, now);
     summary.expired = await this.jobRepository.expireStale(new Date(now.getTime() - staleJobWindowMs), now);
     return summary;
   }
 
-  private async checkProfiles(
-    summary: ScheduledDiscoverySummary,
-    newJobs: CanonicalJob[],
-    now: Date,
-    includeWatches = true
-  ): Promise<void> {
-    for (const { userId, profile } of await this.profileRepository.findAllOwned()) {
+  private async checkProfiles(summary: ScheduledDiscoverySummary, startedAt: Date, now: Date): Promise<void> {
+    // Follow-up checks of users' own career links run first, so the jobs they add are alerted too.
+    const owned = await this.profileRepository.findAllOwned();
+    const createdByWatches = new Map<string, number>();
+    for (const { userId, profile } of owned) {
       summary.profilesChecked += 1;
-      const watchSummary = includeWatches
-        ? await this.watchCheckerService.checkDueProfileWatches(userId, profile.id, now)
-        : { created: 0, updated: 0, failed: 0 };
-      // New jobs from the shared catalog count too, not only the user's own watches.
-      const catalogMatches = newJobs.filter((job) => matchesProfile(job, profile)).length;
-      const newProfileMatches = Math.max(watchSummary.created, catalogMatches);
+      const watchSummary = await this.watchCheckerService.checkDueProfileWatches(userId, profile.id, now);
+      createdByWatches.set(profile.id, watchSummary.created);
       summary.created += watchSummary.created;
       summary.updated += watchSummary.updated;
       summary.failed += watchSummary.failed;
+    }
+    if (summary.created === 0) return;
 
-      if (newProfileMatches > 0) {
-        await this.notificationRepository.create({
-          userId,
-          profileId: profile.id,
-          type: "NEW_MATCHES",
-          jobCount: newProfileMatches,
-          message: `${newProfileMatches} new matching job${newProfileMatches === 1 ? "" : "s"} found for ${profile.name}.`
-        });
-        summary.notificationsCreated += 1;
-      }
+    const newJobs = await this.jobRepository.findDiscoveredSince(startedAt);
+    for (const { userId, profile } of owned) {
+      const watches = (await this.companyWatchRepository?.findForProfile(userId, profile.id)) ?? [];
+      const atFavorites = newJobs.filter((job) =>
+        watches.some(
+          (watch) =>
+            watch.isActive &&
+            companyKey(watch.companyName) === companyKey(job.companyName) &&
+            matchesProfile(job, profileForWatch(profile, watch))
+        )
+      );
+      const favoriteIds = new Set(atFavorites.map((job) => job.id));
+      const matches = newJobs.filter((job) => favoriteIds.has(job.id) || matchesProfile(job, profile)).length;
+      const total = Math.max(createdByWatches.get(profile.id) ?? 0, matches);
+      if (total === 0) continue;
+
+      const companies = [...new Set(atFavorites.map((job) => job.companyName))];
+      const named = companies.slice(0, 3).join(", ") + (companies.length > 3 ? ` and ${companies.length - 3} more` : "");
+      await this.notificationRepository.create({
+        userId,
+        profileId: profile.id,
+        type: "NEW_MATCHES",
+        jobCount: total,
+        message:
+          `${total} new matching job${total === 1 ? "" : "s"} found for ${profile.name}` +
+          (atFavorites.length === 0 ? "." : `, including ${atFavorites.length} at companies you follow (${named}).`)
+      });
+      summary.notificationsCreated += 1;
     }
   }
 }

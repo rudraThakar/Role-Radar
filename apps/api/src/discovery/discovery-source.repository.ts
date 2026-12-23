@@ -17,6 +17,7 @@ export interface DiscoveryRunMetrics {
 export interface DiscoverySourceWithState extends DiscoverySource {
   /** When the source was last scanned, or null if never. */
   lastCheckedAt: Date | null;
+  consecutiveFailures?: number;
 }
 
 export interface DiscoverySourceRepository {
@@ -124,8 +125,8 @@ export class PrismaDiscoverySourceRepository implements DiscoverySourceRepositor
   }
 
   async findActiveWithState(): Promise<DiscoverySourceWithState[]> {
-    const sources = await this.prisma.$queryRaw<Array<DiscoverySourceRow & { lastCheckedAt: Date | null }>>`
-      SELECT "id", "companyName", "careersUrl", "provider", "domains", "locations", "roleKeywords", "stage", "lastCheckedAt"
+    const sources = await this.prisma.$queryRaw<Array<DiscoverySourceRow & { lastCheckedAt: Date | null; consecutiveFailures: number }>>`
+      SELECT "id", "companyName", "careersUrl", "provider", "domains", "locations", "roleKeywords", "stage", "lastCheckedAt", "consecutiveFailures"
       FROM "JobDiscoverySource"
       WHERE "isActive" = true
       ORDER BY "lastCheckedAt" ASC NULLS FIRST, "id" ASC
@@ -139,6 +140,7 @@ export class PrismaDiscoverySourceRepository implements DiscoverySourceRepositor
       locations: source.locations,
       roleKeywords: source.roleKeywords,
       lastCheckedAt: source.lastCheckedAt,
+      consecutiveFailures: source.consecutiveFailures,
       ...(source.stage === null ? {} : { stage: source.stage as CompanyStage })
     }));
   }

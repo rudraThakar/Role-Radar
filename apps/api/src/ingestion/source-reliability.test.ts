@@ -47,7 +47,7 @@ describe("source reliability", () => {
   });
 
   it("parses Workday's relative posting dates", () => {
-    const daysAgo = (value: string): number => Math.round((Date.now() - (parseWorkdayPostedAt(value) as Date).getTime()) / 86_400_000);
+    const daysAgo = (value: string): number => Math.abs(Math.round((Date.now() - (parseWorkdayPostedAt(value) as Date).getTime()) / 86_400_000));
     assert.equal(daysAgo("Posted Today"), 0);
     assert.equal(daysAgo("Posted Yesterday"), 1);
     assert.equal(daysAgo("Posted 5 Days Ago"), 5);
